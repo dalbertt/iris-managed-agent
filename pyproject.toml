@@ -1,0 +1,10 @@
+[project]
+name = "iris-managed-agent"
+version = "0.1.0"
+description = "Asistente de Iris construido con Managed Deep Agents."
+requires-python = ">=3.11"
+dependencies = [
+    "colorama>=0.4.6",
+    "langchain-openai>=1.8.5",
+    "managed-deepagents==0.10.4",
+]
