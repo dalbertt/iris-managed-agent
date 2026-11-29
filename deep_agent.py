@@ -5,6 +5,7 @@ from deepagents import create_deep_agent
 
 from agent_config import MODEL
 from tools.knowledge import buscar_conocimiento
+from tools.services import listar_servicios
 
 
 @lru_cache(maxsize=1)
@@ -12,7 +13,7 @@ def get_agent():
     instructions = Path(__file__).with_name("instructions.md").read_text(encoding="utf-8")
     return create_deep_agent(
         model=MODEL,
-        tools=[buscar_conocimiento],
+        tools=[buscar_conocimiento, listar_servicios],
         system_prompt=instructions,
         name="iris-local-api",
     )

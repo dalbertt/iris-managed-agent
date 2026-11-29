@@ -1,5 +1,7 @@
 import os
+import json
 import unittest
+from contextlib import nullcontext
 from decimal import Decimal
 from unittest.mock import patch
 from uuid import uuid4
@@ -11,6 +13,7 @@ from sqlalchemy.orm import Session
 from database import create_database_engine, database_url
 from models import Service
 from seed_services import seed_services
+from tools.services import listar_servicios
 
 
 class DatabaseConfigurationTests(unittest.TestCase):
@@ -109,6 +112,44 @@ class ServiceIntegrationTests(unittest.TestCase):
                 with self.session.begin_nested():
                     seed_services(self.session)
         self.assertEqual(self.session.scalar(select(func.count()).select_from(Service)), 0)
+
+    def test_tool_returns_only_active_services_with_current_values(self) -> None:
+        self.create_isolated_service_table()
+        self.session.add_all(
+            [
+                Service(name="Activa", description="Detalle", price=Decimal("125.50"),
+                        currency="UYU", duration_minutes=45, active=True),
+                Service(name="Inactiva", price=Decimal("200.00"),
+                        currency="UYU", duration_minutes=30, active=False),
+            ]
+        )
+        self.session.flush()
+        with patch("tools.services.create_database_engine") as create_engine:
+            with patch("tools.services.Session", return_value=nullcontext(self.session)):
+                result = json.loads(listar_servicios.invoke({}))
+        self.assertEqual(result, [{
+            "nombre": "Activa", "descripcion": "Detalle", "precio": "125.50",
+            "moneda": "UYU", "duracion_minutos": 45,
+        }])
+        create_engine.return_value.dispose.assert_called_once()
+
+    def test_tool_returns_empty_list_when_no_services_are_active(self) -> None:
+        self.create_isolated_service_table()
+        self.session.add(Service(name="Inactiva", price=Decimal("200.00"),
+                                 currency="UYU", duration_minutes=30, active=False))
+        self.session.flush()
+        with patch("tools.services.create_database_engine"):
+            with patch("tools.services.Session", return_value=nullcontext(self.session)):
+                self.assertEqual(json.loads(listar_servicios.invoke({})), [])
+
+
+class ServiceToolTests(unittest.TestCase):
+    def test_database_failure_is_not_reported_as_empty_catalog(self) -> None:
+        with patch("tools.services.create_database_engine") as create_engine:
+            with patch("tools.services.Session", side_effect=RuntimeError("fallo de conexión")):
+                with self.assertRaisesRegex(RuntimeError, "fallo de conexión"):
+                    listar_servicios.invoke({})
+        create_engine.return_value.dispose.assert_called_once()
 
 
 if __name__ == "__main__":

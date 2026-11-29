@@ -13,6 +13,7 @@ trazas. El objetivo posterior es una demo pública autogestionada.
 - `agent.py` e `identity.py`: configuración MDA anterior, conservada por ahora.
 - `instructions.md`: instrucciones que el agente carga en cada conversación.
 - `tools/knowledge.py`: indexación y búsqueda del conocimiento.
+- `tools/services.py`: consulta de servicios activos en PostgreSQL.
 - `middleware/` y `skills/`: espacio para futuras integraciones.
 - `compose.yaml`: PostgreSQL local aislado para las siguientes etapas.
 - `database.py` y `models.py`: conexión PostgreSQL y modelo de servicios.
@@ -20,8 +21,9 @@ trazas. El objetivo posterior es una demo pública autogestionada.
 - `migrations/` y `alembic.ini`: migraciones versionadas de la base.
 - `pyproject.toml` y `uv.lock`: dependencias del proyecto.
 
-El agente consulta información ficticia de un salón mediante un índice Chroma
-local. No está conectado a Iris Platform ni consulta o modifica datos reales.
+El agente puede consultar el catálogo ficticio en PostgreSQL y la información
+general del salón mediante Chroma local. No está conectado a Iris Platform ni
+consulta o modifica datos reales.
 
 ## Preparación inicial
 
@@ -40,9 +42,8 @@ simples, por ejemplo `IRIS_KNOWLEDGE_ROOT='C:\ruta\al\proyecto'`.
 
 ## PostgreSQL local
 
-PostgreSQL será la base para la información operativa de la demo. Existe un
-primer modelo de servicios y un script de carga inicial, pero el agente todavía
-no consulta la tabla. Requiere Docker Desktop con el motor iniciado.
+PostgreSQL almacena el catálogo de servicios de la demo y será la base para
+otros datos operativos. Requiere Docker Desktop con el motor iniciado.
 
 Añade a tu archivo `.env` una contraseña propia para el desarrollo local:
 
@@ -95,10 +96,21 @@ PostgreSQL asigna el estado activo por defecto. Solo funciona si la tabla
 `services` está vacía: si ya contiene datos, falla sin modificarlos. No
 sincroniza ni actualiza servicios existentes; no es una migración.
 
-Por ahora los servicios y precios también están en el Markdown del RAG. El
-agente **sigue leyendo el Markdown mediante Chroma**, no PostgreSQL; cambiar
-una copia no actualiza la otra. Esta duplicación es temporal hasta implementar
-y probar una herramienta de consulta de servicios.
+`listar_servicios` consulta la tabla al ejecutarse y devuelve únicamente los
+servicios activos, con nombre, descripción opcional, precio, moneda y duración.
+Una lista vacía significa que no hay servicios activos; un error de conexión
+no se convierte en una lista vacía. La herramienta es de solo lectura y no
+permite al modelo escribir SQL arbitrario. El modelo decide si la llama, por
+lo que las instrucciones por sí solas no garantizan su uso.
+
+Si falla la conexión, la ejecución puede terminar con un error en lugar de una
+respuesta del agente. En una prueba local con PostgreSQL inaccesible el error
+tardó más de dos minutos; aún no se ha configurado ni verificado un límite de
+tiempo para esta operación.
+
+Los servicios y precios ya no se mantienen en el Markdown. Al cambiar un
+servicio en PostgreSQL no hay que reindexar Chroma; el catálogo se consulta
+de nuevo cuando el agente llama a la herramienta.
 
 `database.py` lee la contraseña del entorno y construye la conexión sin
 incluirla en el código. Por defecto utiliza la base y el usuario de Compose en
@@ -129,8 +141,8 @@ Esta configuración es para desarrollo local, no para el VPS.
 
 ## Conocimiento del salón
 
-`data/knowledge/salon.md` es la fuente editable de la demo. Sus horarios,
-servicios y políticas son ficticios. El índice vectorial se guarda en
+`data/knowledge/salon.md` es la fuente editable de información general de la
+demo. Sus horarios y políticas son ficticios. El índice vectorial se guarda en
 `.iris-chroma/`, fuera de Git; puede contener el texto indexado, así que no
 incluyas datos sensibles. Las generaciones anteriores permanecen en ese
 directorio después de reindexar.
@@ -156,14 +168,14 @@ garantizan que la consulte en cada respuesta.
 
 Esta es una solución para ejecución local. El almacenamiento, la ruta y el
 acceso a Chroma en un despliegue remoto requieren un diseño y pruebas. Los
-horarios y precios son texto de demostración, no una fuente operativa para
-gestionar disponibilidad o citas.
+horarios son texto de demostración, no una fuente operativa para gestionar
+disponibilidad o citas.
 
 ## Experimento: API local y trazas
 
 La API y Studio usan la definición de `create_deep_agent` en `deep_agent.py`,
-con el mismo modelo, instrucciones y herramienta de conocimiento. Son procesos
-separados y no comparten conversaciones. En la API cada solicitud es
+con el mismo modelo, instrucciones y herramientas de conocimiento y servicios.
+Son procesos separados y no comparten conversaciones. En la API cada solicitud es
 independiente: **todavía no hay historial ni sesiones**.
 
 Esta API es solo para pruebas en tu equipo: no tiene autenticación, límites de
@@ -235,6 +247,13 @@ por ejemplo, «¿Cuál es la política de cancelación?». Abre los detalles de
 `buscar_conocimiento` para comparar el resultado con el Markdown. En la vista
 **Graph** puedes observar el ciclo entre modelo y herramientas; las trazas
 también aparecen en el proyecto `iris-studio-local` de LangSmith.
+
+En un thread nuevo, pregunta «¿Qué servicios ofrecen y cuánto cuestan?» y
+revisa la llamada `listar_servicios` y su resultado en la traza. Compara los
+datos con la tabla `services` en PostgreSQL. Repite con una pregunta sobre
+políticas para observar `buscar_conocimiento`. La elección de herramienta y
+la respuesta pueden variar; usa threads nuevos para evitar confundir respuestas
+anteriores con resultados actuales.
 
 Studio usa threads de su servidor de desarrollo para agrupar turnos; la API
 FastAPI todavía no los usa. No se ha verificado la persistencia de esos threads

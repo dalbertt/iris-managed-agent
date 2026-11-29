@@ -103,7 +103,7 @@ def search_knowledge(root: Path, embeddings: Embeddings, query: str) -> list[Doc
 
 @tool
 def buscar_conocimiento(consulta: str) -> str:
-    """Busca información del salón, como horarios, servicios, precios y políticas."""
+    """Busca información general del salón, como horarios y políticas."""
     documents = search_knowledge(
         project_root(), OpenAIEmbeddings(model=EMBEDDING_MODEL), consulta
     )
