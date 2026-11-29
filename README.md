@@ -15,16 +15,33 @@ trazas. El objetivo posterior es una demo pública autogestionada.
 - `tools/knowledge.py`: indexación y búsqueda del conocimiento.
 - `middleware/` y `skills/`: espacio para futuras integraciones.
 - `compose.yaml`: PostgreSQL local aislado para las siguientes etapas.
+- `database.py` y `models.py`: conexión PostgreSQL y modelo de servicios.
+- `migrations/` y `alembic.ini`: migraciones versionadas de la base.
 - `pyproject.toml` y `uv.lock`: dependencias del proyecto.
 
 El agente consulta información ficticia de un salón mediante un índice Chroma
 local. No está conectado a Iris Platform ni consulta o modifica datos reales.
 
+## Preparación inicial
+
+Desde PowerShell, en la raíz del proyecto:
+
+```powershell
+uv sync
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+```
+
+Completa `LANGSMITH_API_KEY`, `OPENAI_API_KEY` e `IRIS_POSTGRES_PASSWORD` en
+`.env`. No compartas ni subas ese archivo a Git. Si tu clave requiere
+seleccionar un workspace, configura también `LANGSMITH_WORKSPACE_ID`.
+Puedes guardar `IRIS_KNOWLEDGE_ROOT` con una ruta absoluta entre comillas
+simples, por ejemplo `IRIS_KNOWLEDGE_ROOT='C:\ruta\al\proyecto'`.
+
 ## PostgreSQL local
 
-PostgreSQL será la base para la información operativa de la demo. Por ahora
-solo se prepara el servidor: todavía no hay modelos, catálogo ni conexión
-desde el agente. Requiere Docker Desktop con el motor iniciado.
+PostgreSQL será la base para la información operativa de la demo. Existe un
+primer modelo de servicios, pero la tabla comienza vacía y el agente todavía
+no la consulta. Requiere Docker Desktop con el motor iniciado.
 
 Añade a tu archivo `.env` una contraseña propia para el desarrollo local:
 
@@ -39,6 +56,8 @@ PowerShell, en la raíz:
 docker compose up -d
 docker compose ps
 docker compose exec postgres psql -U iris -d iris_demo -c "SELECT current_database();"
+uv run --env-file .env alembic upgrade head
+uv run --env-file .env alembic current
 ```
 
 Compose crea un contenedor PostgreSQL 16 y un volumen propio del proyecto.
@@ -46,6 +65,36 @@ La base se llama `iris_demo` y el usuario inicial es `iris`. El puerto del
 equipo es `55432`, accesible solo desde `127.0.0.1`; dentro del contenedor
 PostgreSQL escucha en `5432`. El healthcheck indica si el servidor acepta
 conexiones, no si los futuros modelos o datos existen.
+
+### Modelo y migraciones
+
+`models.py` define `Service`: nombre, descripción opcional, precio, moneda,
+duración en minutos y estado activo. PostgreSQL almacena el precio con dos
+decimales y exige nombre no vacío, precio no negativo, moneda de tres letras
+mayúsculas y duración positiva. El formato de moneda no comprueba por sí solo
+que el código exista. Los servicios nuevos están activos por defecto.
+
+SQLAlchemy describe el modelo; Psycopg conecta Python con PostgreSQL;
+Alembic aplica los cambios del esquema. La migración inicial en `migrations/`
+crea la tabla `services`. `alembic upgrade head` aplica las migraciones
+pendientes y `alembic current` muestra la versión instalada. Cambiar el modelo
+no actualiza la base automáticamente: los cambios futuros requieren una
+migración revisada.
+
+`database.py` lee la contraseña del entorno y construye la conexión sin
+incluirla en el código. Por defecto utiliza la base y el usuario de Compose en
+`127.0.0.1:55432`; `IRIS_POSTGRES_HOST` e `IRIS_POSTGRES_PORT` permiten cambiar
+el destino cuando corresponda. Para ejecutar las pruebas de PostgreSQL contra
+esta base local, después de aplicar la migración:
+
+```powershell
+$env:IRIS_TEST_DATABASE = "1"
+uv run --env-file .env python -m unittest discover -s tests -p test_database.py -v
+Remove-Item Env:IRIS_TEST_DATABASE
+```
+
+Las pruebas usan transacciones revertidas y no cargan datos permanentes. Sin
+`IRIS_TEST_DATABASE=1`, la prueba de integración se omite explícitamente.
 
 Para detener el contenedor sin borrar los datos:
 
@@ -66,17 +115,6 @@ servicios y políticas son ficticios. El índice vectorial se guarda en
 `.iris-chroma/`, fuera de Git; puede contener el texto indexado, así que no
 incluyas datos sensibles. Las generaciones anteriores permanecen en ese
 directorio después de reindexar.
-
-Desde PowerShell, en la raíz del proyecto:
-
-```powershell
-uv sync
-if (-not (Test-Path .env)) { Copy-Item .env.example .env }
-```
-
-Completa `LANGSMITH_API_KEY` y `OPENAI_API_KEY` en `.env`. No compartas ni
-subas ese archivo a Git. Si tu clave requiere seleccionar un workspace,
-configura también `LANGSMITH_WORKSPACE_ID`.
 
 Configura la ruta absoluta del proyecto y construye el índice:
 

@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Asistente de Iris construido con Managed Deep Agents."
 requires-python = ">=3.11"
 dependencies = [
+    "alembic>=1.14,<2",
     "colorama>=0.4.6",
     "deepagents==0.7.42",
     "fastapi>=0.115,<1",
@@ -11,6 +12,8 @@ dependencies = [
     "langchain-openai>=1.8.5",
     "langchain-text-splitters>=1.0.0",
     "managed-deepagents==0.10.4",
+    "psycopg[binary]>=3.2,<4",
+    "sqlalchemy>=2.0,<2.2",
     "uvicorn>=0.30,<1",
 ]
 
