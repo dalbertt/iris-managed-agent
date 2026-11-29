@@ -5,10 +5,12 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from database import create_database_engine, database_url
 from models import Service
+from seed_services import seed_services
 
 
 class DatabaseConfigurationTests(unittest.TestCase):
@@ -74,6 +76,39 @@ class ServiceIntegrationTests(unittest.TestCase):
                     with self.session.begin_nested():
                         self.session.add(Service(**values))
                         self.session.flush()
+
+    def create_isolated_service_table(self) -> None:
+        schema = "seed_test_" + uuid4().hex
+        self.connection.execute(text(f'CREATE SCHEMA "{schema}"'))
+        self.connection.execute(text(f'SET LOCAL search_path TO "{schema}"'))
+        Service.__table__.create(self.connection)
+
+    def test_seed_loads_empty_catalog_and_preserves_existing_changes(self) -> None:
+        self.create_isolated_service_table()
+        self.assertEqual(seed_services(self.session), 3)
+        services = list(self.session.scalars(select(Service).order_by(Service.name)))
+        self.assertEqual(len(services), 3)
+        self.assertTrue(all(service.active and service.currency == "UYU" for service in services))
+        services[0].price = Decimal("999.00")
+        self.session.flush()
+
+        with self.assertRaisesRegex(RuntimeError, "no está vacía"):
+            seed_services(self.session)
+        self.session.refresh(services[0])
+        self.assertEqual(services[0].price, Decimal("999.00"))
+        self.assertEqual(self.session.scalar(select(func.count()).select_from(Service)), 3)
+
+    def test_seed_failure_does_not_leave_partial_catalog(self) -> None:
+        self.create_isolated_service_table()
+        invalid_services = (
+            {"name": "Válido", "price": Decimal("100.00"), "currency": "UYU", "duration_minutes": 30},
+            {"name": "Inválido", "price": Decimal("-1"), "currency": "UYU", "duration_minutes": 30},
+        )
+        with patch("seed_services.DEMO_SERVICES", invalid_services):
+            with self.assertRaises(IntegrityError):
+                with self.session.begin_nested():
+                    seed_services(self.session)
+        self.assertEqual(self.session.scalar(select(func.count()).select_from(Service)), 0)
 
 
 if __name__ == "__main__":

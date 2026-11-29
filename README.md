@@ -16,6 +16,7 @@ trazas. El objetivo posterior es una demo pública autogestionada.
 - `middleware/` y `skills/`: espacio para futuras integraciones.
 - `compose.yaml`: PostgreSQL local aislado para las siguientes etapas.
 - `database.py` y `models.py`: conexión PostgreSQL y modelo de servicios.
+- `seed_services.py`: carga inicial del catálogo ficticio en PostgreSQL.
 - `migrations/` y `alembic.ini`: migraciones versionadas de la base.
 - `pyproject.toml` y `uv.lock`: dependencias del proyecto.
 
@@ -40,8 +41,8 @@ simples, por ejemplo `IRIS_KNOWLEDGE_ROOT='C:\ruta\al\proyecto'`.
 ## PostgreSQL local
 
 PostgreSQL será la base para la información operativa de la demo. Existe un
-primer modelo de servicios, pero la tabla comienza vacía y el agente todavía
-no la consulta. Requiere Docker Desktop con el motor iniciado.
+primer modelo de servicios y un script de carga inicial, pero el agente todavía
+no consulta la tabla. Requiere Docker Desktop con el motor iniciado.
 
 Añade a tu archivo `.env` una contraseña propia para el desarrollo local:
 
@@ -81,6 +82,24 @@ pendientes y `alembic current` muestra la versión instalada. Cambiar el modelo
 no actualiza la base automáticamente: los cambios futuros requieren una
 migración revisada.
 
+### Carga inicial de servicios
+
+Después de aplicar la migración, carga los tres servicios ficticios:
+
+```powershell
+uv run --env-file .env python -m seed_services
+```
+
+El script inserta nombre, precio, moneda y duración en una transacción;
+PostgreSQL asigna el estado activo por defecto. Solo funciona si la tabla
+`services` está vacía: si ya contiene datos, falla sin modificarlos. No
+sincroniza ni actualiza servicios existentes; no es una migración.
+
+Por ahora los servicios y precios también están en el Markdown del RAG. El
+agente **sigue leyendo el Markdown mediante Chroma**, no PostgreSQL; cambiar
+una copia no actualiza la otra. Esta duplicación es temporal hasta implementar
+y probar una herramienta de consulta de servicios.
+
 `database.py` lee la contraseña del entorno y construye la conexión sin
 incluirla en el código. Por defecto utiliza la base y el usuario de Compose en
 `127.0.0.1:55432`; `IRIS_POSTGRES_HOST` e `IRIS_POSTGRES_PORT` permiten cambiar
@@ -94,7 +113,7 @@ Remove-Item Env:IRIS_TEST_DATABASE
 ```
 
 Las pruebas usan transacciones revertidas y no cargan datos permanentes. Sin
-`IRIS_TEST_DATABASE=1`, la prueba de integración se omite explícitamente.
+`IRIS_TEST_DATABASE=1`, las pruebas de integración se omiten explícitamente.
 
 Para detener el contenedor sin borrar los datos:
 
