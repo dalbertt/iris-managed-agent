@@ -3,6 +3,7 @@
 !.env.example
 .venv/
 .mda/
+.iris-chroma/
 __pycache__/
 *.py[cod]
 *.code-workspace

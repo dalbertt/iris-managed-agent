@@ -5,6 +5,8 @@ description = "Asistente de Iris construido con Managed Deep Agents."
 requires-python = ">=3.11"
 dependencies = [
     "colorama>=0.4.6",
+    "langchain-chroma>=1.0.0",
     "langchain-openai>=1.8.5",
+    "langchain-text-splitters>=1.0.0",
     "managed-deepagents==0.10.4",
 ]
