@@ -1,0 +1,18 @@
+from functools import lru_cache
+from pathlib import Path
+
+from deepagents import create_deep_agent
+
+from agent_config import MODEL
+from tools.knowledge import buscar_conocimiento
+
+
+@lru_cache(maxsize=1)
+def get_agent():
+    instructions = Path(__file__).with_name("instructions.md").read_text(encoding="utf-8")
+    return create_deep_agent(
+        model=MODEL,
+        tools=[buscar_conocimiento],
+        system_prompt=instructions,
+        name="iris-local-api",
+    )

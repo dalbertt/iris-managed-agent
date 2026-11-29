@@ -1,15 +1,19 @@
 # Iris Managed Agent
 
-Base inicial de un asistente para negocios de servicios, construido con
-Managed Deep Agents. En etapas posteriores se incorporarán funcionalidades de
-Iris Platform.
+Base inicial de un asistente para negocios de servicios con Deep Agents y
+FastAPI. Studio se utiliza para desarrollo local y LangSmith para observar
+trazas. El objetivo posterior es una demo pública autogestionada.
 
 ## Estructura
 
-- `agent.py`: definición del agente y modelo.
-- `identity.py`: autenticación mediante claves de LangSmith.
+- `deep_agent.py`: creación del agente Deep Agents compartida.
+- `agent_config.py`: modelo configurado para el agente.
+- `api.py`: API experimental local con FastAPI.
+- `studio_agent.py` y `langgraph.json`: conexión del agente con Studio.
+- `agent.py` e `identity.py`: configuración MDA anterior, conservada por ahora.
 - `instructions.md`: instrucciones que el agente carga en cada conversación.
-- `tools/`, `middleware/` y `skills/`: espacio para futuras integraciones.
+- `tools/knowledge.py`: indexación y búsqueda del conocimiento.
+- `middleware/` y `skills/`: espacio para futuras integraciones.
 - `pyproject.toml` y `uv.lock`: dependencias del proyecto.
 
 El agente consulta información ficticia de un salón mediante un índice Chroma
@@ -27,7 +31,7 @@ Desde PowerShell, en la raíz del proyecto:
 
 ```powershell
 uv sync
-Copy-Item .env.example .env
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
 Completa `LANGSMITH_API_KEY` y `OPENAI_API_KEY` en `.env`. No compartas ni
@@ -41,10 +45,9 @@ $env:IRIS_KNOWLEDGE_ROOT = (Get-Location).Path
 uv run --env-file .env python -m tools.knowledge --index
 ```
 
-La variable es necesaria tanto para indexar como para ejecutar el agente: MDA
-puede ejecutar una copia del proyecto desde otro directorio. Configúrala de
-nuevo en cada terminal que uses. La indexación genera embeddings de OpenAI y
-puede tener costo.
+La variable es necesaria tanto para indexar como para ejecutar el agente.
+Puedes definirla en `.env` con una ruta absoluta o establecerla en cada terminal
+como arriba. La indexación genera embeddings de OpenAI y puede tener costo.
 
 Cada vez que edites el Markdown, ejecuta de nuevo el comando de indexación.
 Hasta entonces, la búsqueda rechaza el índice desactualizado. Si una
@@ -54,29 +57,99 @@ pertinentes: el agente debe reconocer si no contienen la respuesta. El modelo
 decide cuándo llamar a la herramienta, por lo que las instrucciones no
 garantizan que la consulte en cada respuesta.
 
-Esta es una solución para `mda dev` local. El almacenamiento, la ruta y el
-acceso a Chroma en un despliegue remoto requieren un diseño distinto. Los
+Esta es una solución para ejecución local. El almacenamiento, la ruta y el
+acceso a Chroma en un despliegue remoto requieren un diseño y pruebas. Los
 horarios y precios son texto de demostración, no una fuente operativa para
 gestionar disponibilidad o citas.
 
-## Prueba local con LangSmith Studio
+## Experimento: API local y trazas
 
-Requisitos: Python 3.11 o superior, `uv`, acceso a LangSmith y una clave de
-OpenAI. Primero completa la configuración y la indexación anteriores. En la
-misma terminal:
+La API y Studio usan la definición de `create_deep_agent` en `deep_agent.py`,
+con el mismo modelo, instrucciones y herramienta de conocimiento. Son procesos
+separados y no comparten conversaciones. En la API cada solicitud es
+independiente: **todavía no hay historial ni sesiones**.
+
+Esta API es solo para pruebas en tu equipo: no tiene autenticación, límites de
+abuso ni protección de datos para visitantes. **No la expongas a Internet**.
+No hay frontend ni agenda. El agente puede disponer también de herramientas
+predeterminadas de Deep Agents; las instrucciones no son un control de seguridad.
+
+Primero configura las claves y comprueba que el índice esté actualizado, como
+se indica arriba. Para iniciar la API con trazas en un proyecto local de
+LangSmith, desde PowerShell en la raíz:
 
 ```powershell
-uv run mda dev
+$env:IRIS_KNOWLEDGE_ROOT = (Get-Location).Path
+$env:LANGSMITH_TRACING = "true"
+$env:LANGSMITH_PROJECT = "iris-api-local"
+uv run --env-file .env python -m uvicorn api:app --host 127.0.0.1 --port 8001
 ```
 
-El comando inicia un servidor local y abre LangSmith Studio. Prueba preguntas
-como «¿Cuál es el horario del sábado?», «¿Cuál es la política de cancelación?»
-y «¿Tienen estacionamiento?». Inspecciona en la traza la llamada a
-`buscar_conocimiento` y verifica la respuesta frente al Markdown. También
-pregunta «¿Puedes reservarme una cita mañana?»; el agente debe explicar que
-todavía no puede gestionar citas. Detén el servidor con Ctrl+C. Las consultas
-de embeddings y del modelo pueden generar costos. El texto enviado al modelo y
-las trazas pueden incluir los datos recuperados.
+Abre `http://127.0.0.1:8001/docs`, despliega `POST /chat`, pulsa **Try it
+out** y envía este cuerpo con **Execute**:
+
+```json
+{"message": "¿Cuál es el horario del sábado?"}
+```
+
+La respuesta contiene `reply`. En LangSmith, abre el proyecto
+`iris-api-local` y busca la traza `iris-local-api`; dentro puedes inspeccionar
+las llamadas al modelo y, si el agente la utilizó, `buscar_conocimiento`.
+Compara el contenido devuelto con `data/knowledge/salon.md`. El modelo decide
+cuándo usar la herramienta: el resultado puede variar entre ejecuciones.
+
+Para repetir sin enviar trazas, detén el servidor con Ctrl+C y vuelve a
+iniciarlo después de establecer:
+
+```powershell
+$env:LANGSMITH_TRACING = "false"
+uv run --env-file .env python -m uvicorn api:app --host 127.0.0.1 --port 8001
+```
+
+La API sigue necesitando OpenAI para modelo y embeddings: desactivar trazas no
+evita enviarles la consulta y el conocimiento recuperado ni elimina su costo.
+Solo usa datos ficticios; no pongas credenciales ni datos personales en las
+preguntas. Si aparece un error, revisa la terminal del servidor; no se devuelve
+una respuesta de éxito ante un fallo.
+
+Con las versiones actuales se verificó una consulta real con trazas en
+`iris-api-local`, incluyendo `buscar_conocimiento`, y otra con trazas
+desactivadas que no añadió registros a ese proyecto. La documentación oficial
+actual también describe el direccionamiento por ID y entorno de agente:
+[observabilidad de LangChain](https://docs.langchain.com/oss/python/langchain/observability).
+
+## Desarrollo local con LangSmith Studio
+
+Requisitos: Python 3.11 o superior, `uv`, acceso a LangSmith y una clave de
+OpenAI. Primero completa la configuración y la indexación anteriores. Inicia
+el servidor local de LangGraph, desde PowerShell en la raíz:
+
+```powershell
+$env:PYTHONUTF8 = "1"
+$env:IRIS_KNOWLEDGE_ROOT = (Get-Location).Path
+$env:LANGSMITH_TRACING = "true"
+$env:LANGSMITH_PROJECT = "iris-studio-local"
+uv run langgraph dev
+```
+
+`langgraph dev` inicia un servidor de desarrollo local y abre Studio; no inicia
+FastAPI. En Studio selecciona el agente `iris` y la vista **Chat**. Pregunta,
+por ejemplo, «¿Cuál es la política de cancelación?». Abre los detalles de
+`buscar_conocimiento` para comparar el resultado con el Markdown. En la vista
+**Graph** puedes observar el ciclo entre modelo y herramientas; las trazas
+también aparecen en el proyecto `iris-studio-local` de LangSmith.
+
+Studio usa threads de su servidor de desarrollo para agrupar turnos; la API
+FastAPI todavía no los usa. No se ha verificado la persistencia de esos threads
+entre reinicios. El directorio local `.langgraph_api/` puede contener estado de
+desarrollo y está excluido de Git; no lo uses para datos sensibles.
+
+Detén el servidor con Ctrl+C. Las llamadas al modelo y a embeddings pueden
+tener costo y las trazas pueden contener la conversación y datos recuperados.
+`PYTHONUTF8` evita errores de codificación observados en la consola de Windows.
+El servidor es solo para desarrollo, no debe exponerse como API pública.
+Consulta la [guía oficial de Studio](https://docs.langchain.com/oss/python/langchain/studio)
+para los detalles de la integración.
 
 Para ejecutar las pruebas locales sin llamar a OpenAI:
 
@@ -86,8 +159,7 @@ uv run python -m unittest discover -s tests -v
 
 ## Despliegue posterior
 
-Antes de crear un despliegue remoto en LangSmith, adapta y verifica la
-persistencia y el acceso al conocimiento: el índice local no estará
-automáticamente disponible allí. Revisa los requisitos y costos de tu workspace
-en la
-[documentación de Managed Deep Agents](https://docs.langchain.com/langsmith/python/managed-deep-agents-quickstart).
+El despliegue público requiere diseñar y verificar persistencia, red,
+sesiones, privacidad, seguridad y límites de uso. La API experimental no está
+lista para ello y el índice local no estará disponible automáticamente en otro
+entorno.
