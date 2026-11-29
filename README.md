@@ -14,10 +14,50 @@ trazas. El objetivo posterior es una demo pública autogestionada.
 - `instructions.md`: instrucciones que el agente carga en cada conversación.
 - `tools/knowledge.py`: indexación y búsqueda del conocimiento.
 - `middleware/` y `skills/`: espacio para futuras integraciones.
+- `compose.yaml`: PostgreSQL local aislado para las siguientes etapas.
 - `pyproject.toml` y `uv.lock`: dependencias del proyecto.
 
 El agente consulta información ficticia de un salón mediante un índice Chroma
 local. No está conectado a Iris Platform ni consulta o modifica datos reales.
+
+## PostgreSQL local
+
+PostgreSQL será la base para la información operativa de la demo. Por ahora
+solo se prepara el servidor: todavía no hay modelos, catálogo ni conexión
+desde el agente. Requiere Docker Desktop con el motor iniciado.
+
+Añade a tu archivo `.env` una contraseña propia para el desarrollo local:
+
+```text
+IRIS_POSTGRES_PASSWORD=tu_contraseña_local
+```
+
+Sustituye el valor de ejemplo; no compartas ni subas el archivo. Desde
+PowerShell, en la raíz:
+
+```powershell
+docker compose up -d
+docker compose ps
+docker compose exec postgres psql -U iris -d iris_demo -c "SELECT current_database();"
+```
+
+Compose crea un contenedor PostgreSQL 16 y un volumen propio del proyecto.
+La base se llama `iris_demo` y el usuario inicial es `iris`. El puerto del
+equipo es `55432`, accesible solo desde `127.0.0.1`; dentro del contenedor
+PostgreSQL escucha en `5432`. El healthcheck indica si el servidor acepta
+conexiones, no si los futuros modelos o datos existen.
+
+Para detener el contenedor sin borrar los datos:
+
+```powershell
+docker compose down
+```
+
+El volumen permanece al detener o recrear el contenedor. No uses
+`docker compose down -v` si quieres conservarlo. La imagen aplica usuario,
+base y contraseña iniciales solo al crear un volumen vacío; cambiar la
+contraseña en `.env` después no modifica la contraseña existente en la base.
+Esta configuración es para desarrollo local, no para el VPS.
 
 ## Conocimiento del salón
 
