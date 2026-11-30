@@ -13,6 +13,7 @@ trazas. El objetivo posterior es una demo pública autogestionada.
 - `agent.py` e `identity.py`: configuración MDA anterior, conservada por ahora.
 - `instructions.md`: instrucciones que el agente carga en cada conversación.
 - `tools/knowledge.py`: indexación y búsqueda del conocimiento.
+- `tools/schedule.py`: consulta de solo lectura de horarios en PostgreSQL.
 - `tools/services.py`: consulta de servicios activos en PostgreSQL.
 - `middleware/` y `skills/`: espacio para futuras integraciones.
 - `compose.yaml`: PostgreSQL local aislado para las siguientes etapas.
@@ -22,8 +23,8 @@ trazas. El objetivo posterior es una demo pública autogestionada.
 - `migrations/` y `alembic.ini`: migraciones versionadas de la base.
 - `pyproject.toml` y `uv.lock`: dependencias del proyecto.
 
-El agente puede consultar el catálogo ficticio en PostgreSQL y la información
-general del salón mediante Chroma local. No está conectado a Iris Platform ni
+El agente puede consultar servicios y horarios ficticios en PostgreSQL, y
+políticas y FAQ mediante Chroma local. No está conectado a Iris Platform ni
 consulta o modifica datos reales.
 
 ## Preparación inicial
@@ -113,7 +114,7 @@ Los servicios y precios ya no se mantienen en el Markdown. Al cambiar un
 servicio en PostgreSQL no hay que reindexar Chroma; el catálogo se consulta
 de nuevo cuando el agente llama a la herramienta.
 
-### Horario del negocio: capa de datos
+### Horario del negocio: consulta de solo lectura
 
 `business_settings` guarda la zona horaria IANA `America/Montevideo`.
 `weekly_hours` guarda una fila por franja y día ISO (lunes = 1, domingo = 7),
@@ -133,11 +134,11 @@ la ausencia de filas representa el domingo cerrado. Solo carga si las tablas de
 configuración y horario semanal están vacías, y falla sin modificar datos
 existentes. No crea excepciones de calendario.
 
-**Transición pendiente:** el agente todavía consulta el horario en
-`data/knowledge/salon.md`; aún no lee estas tablas. Hasta conectar una consulta
-de solo lectura al agente, mantener temporalmente ambos datos sincronizados.
-Después se retirará el horario del Markdown y se reindexará Chroma. Esta etapa
-no ofrece disponibilidad ni gestiona citas.
+`consultar_horarios` consulta PostgreSQL. Sin fecha devuelve las siete jornadas
+y las excepciones registradas; con una fecha `YYYY-MM-DD` calcula el horario
+efectivo de ese día. Una excepción reemplaza el horario semanal; sin franjas
+significa cerrado. Las horas siempre son locales a la zona horaria del negocio.
+La herramienta no calcula turnos disponibles ni gestiona citas.
 
 `database.py` lee la contraseña del entorno y construye la conexión sin
 incluirla en el código. Por defecto utiliza la base y el usuario de Compose en
@@ -168,10 +169,10 @@ Esta configuración es para desarrollo local, no para el VPS.
 
 ## Conocimiento del salón
 
-`data/knowledge/salon.md` es la fuente editable de información general de la
-demo. Sus horarios y políticas son ficticios. El índice vectorial se guarda en
-`.iris-chroma/`, fuera de Git; puede contener el texto indexado, así que no
-incluyas datos sensibles. Las generaciones anteriores permanecen en ese
+`data/knowledge/salon.md` es la fuente editable de políticas y FAQ ficticias de
+la demo; los horarios se consultan desde PostgreSQL. El índice vectorial se
+guarda en `.iris-chroma/`, fuera de Git; puede contener el texto indexado, así
+que no incluyas datos sensibles. Las generaciones anteriores permanecen en ese
 directorio después de reindexar.
 
 Configura la ruta absoluta del proyecto y construye el índice:
@@ -194,17 +195,17 @@ decide cuándo llamar a la herramienta, por lo que las instrucciones no
 garantizan que la consulte en cada respuesta.
 
 Esta es una solución para ejecución local. El almacenamiento, la ruta y el
-acceso a Chroma en un despliegue remoto requieren un diseño y pruebas. El
-horario de Markdown sigue siendo la fuente de respuesta del agente durante la
-transición; las tablas PostgreSQL aún no se consultan desde el agente. Ninguna
-de las dos fuentes permite gestionar disponibilidad o citas.
+acceso a Chroma en un despliegue remoto requieren un diseño y pruebas. Los
+horarios se retiraron del Markdown y el índice se reconstruyó; PostgreSQL es
+ahora la fuente para responder sobre horas de apertura. Esto no permite
+gestionar disponibilidad ni citas.
 
 ## Experimento: API local y trazas
 
 La API y Studio usan la definición de `create_deep_agent` en `deep_agent.py`,
-con el mismo modelo, instrucciones y herramientas de conocimiento y servicios.
-Son procesos separados y no comparten conversaciones. En la API cada solicitud es
-independiente: **todavía no hay historial ni sesiones**.
+con el mismo modelo, instrucciones y herramientas de conocimiento, catálogo y
+horarios. Son procesos separados y no comparten conversaciones. En la API cada
+solicitud es independiente: **todavía no hay historial ni sesiones**.
 
 Esta API es solo para pruebas en tu equipo: no tiene autenticación, límites de
 abuso ni protección de datos para visitantes. **No la expongas a Internet**.
@@ -231,9 +232,9 @@ out** y envía este cuerpo con **Execute**:
 
 La respuesta contiene `reply`. En LangSmith, abre el proyecto
 `iris-api-local` y busca la traza `iris-local-api`; dentro puedes inspeccionar
-las llamadas al modelo y, si el agente la utilizó, `buscar_conocimiento`.
-Compara el contenido devuelto con `data/knowledge/salon.md`. El modelo decide
-cuándo usar la herramienta: el resultado puede variar entre ejecuciones.
+las llamadas al modelo y, si el agente la utilizó, `consultar_horarios`.
+Compara su resultado con `weekly_hours` en PostgreSQL. El modelo decide cuándo
+usar la herramienta: el resultado puede variar entre ejecuciones.
 
 Para repetir sin enviar trazas, detén el servidor con Ctrl+C y vuelve a
 iniciarlo después de establecer:
@@ -278,10 +279,11 @@ también aparecen en el proyecto `iris-studio-local` de LangSmith.
 
 En un thread nuevo, pregunta «¿Qué servicios ofrecen y cuánto cuestan?» y
 revisa la llamada `listar_servicios` y su resultado en la traza. Compara los
-datos con la tabla `services` en PostgreSQL. Repite con una pregunta sobre
-políticas para observar `buscar_conocimiento`. La elección de herramienta y
-la respuesta pueden variar; usa threads nuevos para evitar confundir respuestas
-anteriores con resultados actuales.
+datos con la tabla `services` en PostgreSQL. Pregunta también por el horario
+del sábado y revisa `consultar_horarios`; para políticas se usa
+`buscar_conocimiento`. La elección de herramienta y la respuesta pueden variar;
+usa threads nuevos para evitar confundir respuestas anteriores con resultados
+actuales.
 
 Studio usa threads de su servidor de desarrollo para agrupar turnos; la API
 FastAPI todavía no los usa. No se ha verificado la persistencia de esos threads

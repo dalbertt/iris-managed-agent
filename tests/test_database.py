@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
+from deep_agent import get_agent
 from database import create_database_engine, database_url
 from models import (
     BusinessSettings,
@@ -25,6 +26,7 @@ from seed_business_schedule import (
     seed_business_schedule,
 )
 from seed_services import seed_services
+from tools.schedule import consultar_horarios
 from tools.services import listar_servicios
 
 
@@ -39,6 +41,18 @@ class DatabaseConfigurationTests(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=True):
             with self.assertRaisesRegex(RuntimeError, "IRIS_POSTGRES_PASSWORD"):
                 database_url()
+
+
+class AgentToolRegistrationTests(unittest.TestCase):
+    def test_schedule_tool_is_registered_on_the_agent(self) -> None:
+        get_agent.cache_clear()
+        try:
+            with patch("deep_agent.create_deep_agent") as create_agent:
+                get_agent()
+        finally:
+            get_agent.cache_clear()
+
+        self.assertIn(consultar_horarios, create_agent.call_args.kwargs["tools"])
 
 
 @unittest.skipUnless(
@@ -230,6 +244,65 @@ class DatabaseIntegrationTests(unittest.TestCase):
         self.assertIsNone(self.session.get(BusinessSettings, 1))
         self.assertEqual(self.session.scalar(select(func.count()).select_from(WeeklyHours)), 0)
 
+    def test_schedule_tool_returns_weekly_and_effective_date_hours(self) -> None:
+        self.create_isolated_schedule_tables()
+        seed_business_schedule(self.session)
+
+        closed_exception = ScheduleException(exception_date=date(2026, 12, 25))
+        special_exception = ScheduleException(exception_date=date(2026, 12, 26))
+        self.session.add_all([closed_exception, special_exception])
+        self.session.flush()
+        self.session.add_all(
+            [
+                ScheduleExceptionInterval(
+                    exception_id=special_exception.id,
+                    opens_at=time(11),
+                    closes_at=time(13),
+                ),
+                ScheduleExceptionInterval(
+                    exception_id=special_exception.id,
+                    opens_at=time(14),
+                    closes_at=time(16),
+                ),
+            ]
+        )
+        self.session.flush()
+
+        with patch("tools.schedule.create_database_engine") as create_engine:
+            with patch(
+                "tools.schedule.Session",
+                return_value=nullcontext(self.session),
+            ):
+                weekly = json.loads(consultar_horarios.invoke({}))
+                closed = json.loads(
+                    consultar_horarios.invoke({"fecha": "2026-12-25"})
+                )
+                special = json.loads(
+                    consultar_horarios.invoke({"fecha": "2026-12-26"})
+                )
+                regular = json.loads(
+                    consultar_horarios.invoke({"fecha": "2026-12-28"})
+                )
+
+        self.assertEqual(weekly["zona_horaria"], BUSINESS_TIMEZONE)
+        self.assertEqual(len(weekly["horario_semanal"]), 7)
+        self.assertEqual(weekly["horario_semanal"][6]["estado"], "cerrado")
+        self.assertEqual(len(weekly["excepciones"]), 2)
+        self.assertEqual(closed["estado"], "cerrado")
+        self.assertEqual(closed["origen"], "excepcion")
+        self.assertEqual(special["estado"], "abierto")
+        self.assertEqual(special["origen"], "excepcion")
+        self.assertEqual(
+            special["intervalos"],
+            [
+                {"abre": time(11).isoformat(), "cierra": time(13).isoformat()},
+                {"abre": time(14).isoformat(), "cierra": time(16).isoformat()},
+            ],
+        )
+        self.assertEqual(regular["origen"], "horario_semanal")
+        self.assertEqual(regular["intervalos"][0]["abre"], time(10).isoformat())
+        self.assertEqual(create_engine.return_value.dispose.call_count, 4)
+
     def test_tool_returns_only_active_services_with_current_values(self) -> None:
         self.create_isolated_service_table()
         self.session.add_all(
@@ -266,6 +339,24 @@ class ServiceToolTests(unittest.TestCase):
             with patch("tools.services.Session", side_effect=RuntimeError("fallo de conexión")):
                 with self.assertRaisesRegex(RuntimeError, "fallo de conexión"):
                     listar_servicios.invoke({})
+        create_engine.return_value.dispose.assert_called_once()
+
+
+class ScheduleToolTests(unittest.TestCase):
+    def test_invalid_date_is_rejected_before_opening_database(self) -> None:
+        with patch("tools.schedule.create_database_engine") as create_engine:
+            with self.assertRaisesRegex(ValueError, "YYYY-MM-DD"):
+                consultar_horarios.invoke({"fecha": "2026-02-30"})
+        create_engine.assert_not_called()
+
+    def test_database_failure_is_not_reported_as_missing_hours(self) -> None:
+        with patch("tools.schedule.create_database_engine") as create_engine:
+            with patch(
+                "tools.schedule.Session",
+                side_effect=RuntimeError("fallo de conexión"),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "fallo de conexión"):
+                    consultar_horarios.invoke({})
         create_engine.return_value.dispose.assert_called_once()
 
 
