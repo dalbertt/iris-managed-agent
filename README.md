@@ -44,8 +44,8 @@ simples, por ejemplo `IRIS_KNOWLEDGE_ROOT='C:\ruta\al\proyecto'`.
 
 ## PostgreSQL local
 
-PostgreSQL almacena el catálogo de servicios y la configuración horaria de la
-demo. Requiere Docker Desktop con el motor iniciado.
+PostgreSQL almacena el catálogo, la configuración horaria y el modelo de citas
+de la demo. Requiere Docker Desktop con el motor iniciado.
 
 Añade a tu archivo `.env` una contraseña propia para el desarrollo local:
 
@@ -140,6 +140,22 @@ efectivo de ese día. Una excepción reemplaza el horario semanal; sin franjas
 significa cerrado. Las horas siempre son locales a la zona horaria del negocio.
 La herramienta no calcula turnos disponibles ni gestiona citas.
 
+### Modelo de citas
+
+La tabla `appointments` vincula cada cita a un servicio y guarda inicio, fin
+y creación como `timestamptz`, además del estado explícito `confirmed` o
+`cancelled`. Los instantes de inicio y fin mantienen la duración de la cita
+aunque posteriormente cambie la duración del servicio. PostgreSQL exige un
+servicio existente y un intervalo finito y positivo. No crea citas ficticias.
+
+Una restricción de exclusión GiST impide que dos citas confirmadas se solapen,
+incluso si se insertan simultáneamente. Se usa `[inicio, fin)`, de modo que
+dos citas contiguas son válidas; las canceladas no ocupan agenda.
+Esta restricción no comprueba horarios, servicio activo ni confirmación del
+usuario. Todavía no existen operaciones de reserva, cancelación, disponibilidad
+ni autorización por sesión. No es seguro habilitar escrituras públicas con
+solo este modelo.
+
 `database.py` lee la contraseña del entorno y construye la conexión sin
 incluirla en el código. Por defecto utiliza la base y el usuario de Compose en
 `127.0.0.1:55432`; `IRIS_POSTGRES_HOST` e `IRIS_POSTGRES_PORT` permiten cambiar
@@ -152,7 +168,8 @@ uv run --env-file .env python -m unittest discover -s tests -p test_database.py 
 Remove-Item Env:IRIS_TEST_DATABASE
 ```
 
-Las pruebas usan transacciones revertidas y no cargan datos permanentes. Sin
+Las pruebas usan transacciones revertidas; la prueba de concurrencia crea y
+elimina su propio esquema aislado. No cargan datos permanentes. Sin
 `IRIS_TEST_DATABASE=1`, las pruebas de integración se omiten explícitamente.
 
 Para detener el contenedor sin borrar los datos:

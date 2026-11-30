@@ -1,19 +1,24 @@
 import os
 import json
+import importlib
+import threading
+import time as time_module
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
-from datetime import date, time
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from unittest.mock import patch
 from uuid import uuid4
 
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy import func, select, text
+from sqlalchemy import func, inspect, select, text
 from sqlalchemy.orm import Session
 
 from deep_agent import get_agent
 from database import create_database_engine, database_url
 from models import (
+    Appointment,
     BusinessSettings,
     ScheduleException,
     ScheduleExceptionInterval,
@@ -28,6 +33,11 @@ from seed_business_schedule import (
 from seed_services import seed_services
 from tools.schedule import consultar_horarios
 from tools.services import listar_servicios
+
+
+appointment_migration = importlib.import_module(
+    "migrations.versions.5b91e2d4a7c3_create_appointments_table"
+)
 
 
 class DatabaseConfigurationTests(unittest.TestCase):
@@ -123,6 +133,17 @@ class DatabaseIntegrationTests(unittest.TestCase):
             ScheduleExceptionInterval.__table__,
         ):
             table.create(self.connection)
+
+    def create_isolated_appointment_tables(self) -> None:
+        from alembic.migration import MigrationContext
+        from alembic.operations import Operations
+
+        schema = "appointment_test_" + uuid4().hex
+        self.connection.execute(text(f'CREATE SCHEMA "{schema}"'))
+        self.connection.execute(text(f'SET LOCAL search_path TO "{schema}"'))
+        Service.__table__.create(self.connection)
+        with Operations.context(MigrationContext.configure(self.connection)):
+            appointment_migration.upgrade()
 
     def test_seed_loads_empty_catalog_and_preserves_existing_changes(self) -> None:
         self.create_isolated_service_table()
@@ -303,6 +324,114 @@ class DatabaseIntegrationTests(unittest.TestCase):
         self.assertEqual(regular["intervalos"][0]["abre"], time(10).isoformat())
         self.assertEqual(create_engine.return_value.dispose.call_count, 4)
 
+    def test_appointment_integrity_and_cancelled_intervals(self) -> None:
+        self.create_isolated_appointment_tables()
+        service = Service(
+            name="Prueba", price=Decimal("100.00"), currency="UYU", duration_minutes=60
+        )
+        self.session.add(service)
+        self.session.flush()
+        start = datetime(2030, 1, 5, 13, tzinfo=timezone.utc)
+
+        def appointment(start_offset: int, end_offset: int, status: str) -> Appointment:
+            return Appointment(
+                service_id=service.id,
+                starts_at=start + timedelta(minutes=start_offset),
+                ends_at=start + timedelta(minutes=end_offset),
+                status=status,
+            )
+
+        first = appointment(0, 60, "confirmed")
+        first.starts_at = first.starts_at.astimezone(timezone(timedelta(hours=-3)))
+        first.ends_at = first.ends_at.astimezone(timezone(timedelta(hours=-3)))
+        adjacent = appointment(60, 120, "confirmed")
+        cancelled = appointment(30, 90, "cancelled")
+        self.session.add_all([first, adjacent, cancelled])
+        self.session.flush()
+        self.session.refresh(first)
+        self.assertIsNotNone(first.created_at.tzinfo)
+        self.assertEqual(first.starts_at, start)
+
+        service.duration_minutes = 20
+        self.session.flush()
+        self.assertEqual(first.ends_at - first.starts_at, timedelta(minutes=60))
+
+        invalid_appointments = (
+            appointment(15, 30, "confirmed"),
+            appointment(0, 60, "confirmed"),
+            appointment(120, 120, "confirmed"),
+            appointment(180, 120, "confirmed"),
+            appointment(120, 180, "pending"),
+            Appointment(
+                service_id=-1,
+                starts_at=start + timedelta(hours=3),
+                ends_at=start + timedelta(hours=4),
+                status="confirmed",
+            ),
+        )
+        for invalid in invalid_appointments:
+            with self.subTest(start=invalid.starts_at, end=invalid.ends_at, status=invalid.status):
+                with self.assertRaises(IntegrityError):
+                    with self.session.begin_nested():
+                        self.session.add(invalid)
+                        self.session.flush()
+
+        with self.assertRaises(IntegrityError):
+            with self.session.begin_nested():
+                cancelled.status = "confirmed"
+                self.session.flush()
+
+        with self.assertRaises(IntegrityError):
+            with self.session.begin_nested():
+                self.session.execute(
+                    text(
+                        "INSERT INTO appointments (service_id, starts_at, ends_at, status) "
+                        "VALUES (:service_id, :starts_at, 'infinity', 'confirmed')"
+                    ),
+                    {"service_id": service.id, "starts_at": start},
+                )
+
+        first.status = "cancelled"
+        self.session.flush()
+        self.session.add(appointment(0, 60, "confirmed"))
+        self.session.flush()
+
+    def test_appointment_model_builds_same_overlap_constraint(self) -> None:
+        schema = "appointment_model_test_" + uuid4().hex
+        self.connection.execute(text(f'CREATE SCHEMA "{schema}"'))
+        self.connection.execute(text(f'SET LOCAL search_path TO "{schema}"'))
+        Service.__table__.create(self.connection)
+        Appointment.__table__.create(self.connection)
+        self.session.add(
+            Service(id=1, name="Prueba", price=100, currency="UYU", duration_minutes=60)
+        )
+        self.session.flush()
+        start = datetime(2030, 1, 5, 13, tzinfo=timezone.utc)
+        values = {
+            "service_id": 1,
+            "starts_at": start,
+            "ends_at": start + timedelta(hours=1),
+            "status": "confirmed",
+        }
+        self.session.add(Appointment(**values))
+        self.session.flush()
+        with self.assertRaises(IntegrityError):
+            with self.session.begin_nested():
+                self.session.add(Appointment(**values))
+                self.session.flush()
+
+    def test_appointment_migration_can_be_reversed_in_isolated_schema(self) -> None:
+        from alembic.migration import MigrationContext
+        from alembic.operations import Operations
+
+        self.create_isolated_appointment_tables()
+        with Operations.context(MigrationContext.configure(self.connection)):
+            appointment_migration.downgrade()
+            self.assertFalse(inspect(self.connection).has_table("appointments"))
+            self.assertTrue(inspect(self.connection).has_table("services"))
+            appointment_migration.upgrade()
+        self.assertTrue(inspect(self.connection).has_table("appointments"))
+
     def test_tool_returns_only_active_services_with_current_values(self) -> None:
         self.create_isolated_service_table()
         self.session.add_all(
@@ -358,6 +487,83 @@ class ScheduleToolTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "fallo de conexión"):
                     consultar_horarios.invoke({})
         create_engine.return_value.dispose.assert_called_once()
+
+
+@unittest.skipUnless(
+    os.environ.get("IRIS_TEST_DATABASE") == "1",
+    "Set IRIS_TEST_DATABASE=1 to run PostgreSQL integration tests.",
+)
+class AppointmentConcurrencyTests(unittest.TestCase):
+    def test_concurrent_confirmed_appointments_cannot_overlap(self) -> None:
+        from alembic.migration import MigrationContext
+        from alembic.operations import Operations
+
+        engine = create_database_engine()
+        self.addCleanup(engine.dispose)
+        schema = "appointment_concurrency_" + uuid4().hex
+        with engine.begin() as connection:
+            connection.execute(text(f'CREATE SCHEMA "{schema}"'))
+            connection.execute(text(f'SET LOCAL search_path TO "{schema}"'))
+            Service.__table__.create(connection)
+            with Operations.context(MigrationContext.configure(connection)):
+                appointment_migration.upgrade()
+            connection.execute(
+                Service.__table__.insert().values(
+                    id=1, name="Prueba", price=100, currency="UYU", duration_minutes=60
+                )
+            )
+
+        def drop_test_schema() -> None:
+            with engine.begin() as connection:
+                connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+
+        self.addCleanup(drop_test_schema)
+        first_inserted = datetime(2030, 1, 5, 13, tzinfo=timezone.utc)
+        insert = Appointment.__table__.insert().values(
+            service_id=1,
+            starts_at=first_inserted,
+            ends_at=first_inserted + timedelta(hours=1),
+            status="confirmed",
+        )
+        second_ready = threading.Event()
+        second_pid: list[int] = []
+
+        def insert_competing_appointment() -> None:
+            with engine.begin() as connection:
+                connection.execute(text(f'SET LOCAL search_path TO "{schema}"'))
+                connection.execute(text("SET LOCAL statement_timeout = '10s'"))
+                second_pid.append(connection.scalar(text("SELECT pg_backend_pid()")))
+                second_ready.set()
+                connection.execute(insert)
+
+        with engine.connect() as first_connection, ThreadPoolExecutor(max_workers=1) as pool:
+            transaction = first_connection.begin()
+            try:
+                first_connection.execute(text(f'SET LOCAL search_path TO "{schema}"'))
+                first_connection.execute(insert)
+                future = pool.submit(insert_competing_appointment)
+                self.assertTrue(second_ready.wait(timeout=5), "Second transaction did not start")
+
+                deadline = time_module.monotonic() + 5
+                blocked = False
+                while time_module.monotonic() < deadline and not future.done():
+                    blocked = bool(
+                        first_connection.scalar(
+                            text("SELECT cardinality(pg_blocking_pids(:pid)) > 0"),
+                            {"pid": second_pid[0]},
+                        )
+                    )
+                    if blocked:
+                        break
+                    time_module.sleep(0.05)
+                self.assertTrue(blocked, "Competing insert was not blocked by the first")
+                transaction.commit()
+                with self.assertRaises(IntegrityError) as error:
+                    future.result(timeout=5)
+                self.assertEqual(error.exception.orig.sqlstate, "23P01")
+            finally:
+                if transaction.is_active:
+                    transaction.rollback()
 
 
 if __name__ == "__main__":

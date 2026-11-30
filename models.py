@@ -1,10 +1,11 @@
-from datetime import date, time
+from datetime import date, datetime, time
 from decimal import Decimal
 
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Date as SQLDate,
+    DateTime,
     ForeignKey,
     Integer,
     Numeric,
@@ -12,8 +13,10 @@ from sqlalchemy import (
     Text,
     Time as SQLTime,
     UniqueConstraint,
+    func,
     text,
 )
+from sqlalchemy.dialects.postgresql import ExcludeConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -98,3 +101,32 @@ class ScheduleExceptionInterval(Base):
     )
     opens_at: Mapped[time] = mapped_column(SQLTime(timezone=False), nullable=False)
     closes_at: Mapped[time] = mapped_column(SQLTime(timezone=False), nullable=False)
+
+
+class Appointment(Base):
+    __tablename__ = "appointments"
+    __table_args__ = (
+        CheckConstraint(
+            "isfinite(starts_at) AND isfinite(ends_at) AND starts_at < ends_at",
+            name="ck_appointments_valid_interval",
+        ),
+        CheckConstraint(
+            "status IN ('confirmed', 'cancelled')",
+            name="ck_appointments_status",
+        ),
+        ExcludeConstraint(
+            (text("tstzrange(starts_at, ends_at, '[)')"), "&&"),
+            where=text("status = 'confirmed'"),
+            using="gist",
+            name="ex_appointments_confirmed_no_overlap",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    service_id: Mapped[int] = mapped_column(ForeignKey("services.id"), nullable=False)
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    status: Mapped[str] = mapped_column(String(10), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
