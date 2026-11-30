@@ -1,6 +1,19 @@
+from datetime import date, time
 from decimal import Decimal
 
-from sqlalchemy import Boolean, CheckConstraint, Integer, Numeric, String, Text, text
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Date as SQLDate,
+    ForeignKey,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    Time as SQLTime,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -24,3 +37,64 @@ class Service(Base):
     currency: Mapped[str] = mapped_column(String(3), nullable=False)
     duration_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+
+
+class BusinessSettings(Base):
+    __tablename__ = "business_settings"
+    __table_args__ = (
+        CheckConstraint("id = 1", name="ck_business_settings_singleton"),
+        CheckConstraint(
+            "length(trim(timezone_name)) > 0",
+            name="ck_business_settings_timezone_not_blank",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    timezone_name: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class WeeklyHours(Base):
+    __tablename__ = "weekly_hours"
+    __table_args__ = (
+        CheckConstraint("weekday BETWEEN 1 AND 7", name="ck_weekly_hours_weekday_range"),
+        CheckConstraint("opens_at < closes_at", name="ck_weekly_hours_positive_interval"),
+        UniqueConstraint("weekday", "opens_at", name="uq_weekly_hours_day_open"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    weekday: Mapped[int] = mapped_column(Integer, nullable=False)
+    opens_at: Mapped[time] = mapped_column(SQLTime(timezone=False), nullable=False)
+    closes_at: Mapped[time] = mapped_column(SQLTime(timezone=False), nullable=False)
+
+
+class ScheduleException(Base):
+    __tablename__ = "schedule_exceptions"
+    __table_args__ = (
+        UniqueConstraint("exception_date", name="uq_schedule_exceptions_date"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    exception_date: Mapped[date] = mapped_column(SQLDate, nullable=False)
+
+
+class ScheduleExceptionInterval(Base):
+    __tablename__ = "schedule_exception_intervals"
+    __table_args__ = (
+        CheckConstraint(
+            "opens_at < closes_at",
+            name="ck_schedule_exception_intervals_positive_interval",
+        ),
+        UniqueConstraint(
+            "exception_id",
+            "opens_at",
+            name="uq_schedule_exception_intervals_open",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    exception_id: Mapped[int] = mapped_column(
+        ForeignKey("schedule_exceptions.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    opens_at: Mapped[time] = mapped_column(SQLTime(timezone=False), nullable=False)
+    closes_at: Mapped[time] = mapped_column(SQLTime(timezone=False), nullable=False)

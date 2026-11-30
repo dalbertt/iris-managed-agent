@@ -16,8 +16,9 @@ trazas. El objetivo posterior es una demo pública autogestionada.
 - `tools/services.py`: consulta de servicios activos en PostgreSQL.
 - `middleware/` y `skills/`: espacio para futuras integraciones.
 - `compose.yaml`: PostgreSQL local aislado para las siguientes etapas.
-- `database.py` y `models.py`: conexión PostgreSQL y modelo de servicios.
+- `database.py` y `models.py`: conexión PostgreSQL y modelos operativos.
 - `seed_services.py`: carga inicial del catálogo ficticio en PostgreSQL.
+- `seed_business_schedule.py`: carga inicial de la zona horaria y horarios.
 - `migrations/` y `alembic.ini`: migraciones versionadas de la base.
 - `pyproject.toml` y `uv.lock`: dependencias del proyecto.
 
@@ -42,8 +43,8 @@ simples, por ejemplo `IRIS_KNOWLEDGE_ROOT='C:\ruta\al\proyecto'`.
 
 ## PostgreSQL local
 
-PostgreSQL almacena el catálogo de servicios de la demo y será la base para
-otros datos operativos. Requiere Docker Desktop con el motor iniciado.
+PostgreSQL almacena el catálogo de servicios y la configuración horaria de la
+demo. Requiere Docker Desktop con el motor iniciado.
 
 Añade a tu archivo `.env` una contraseña propia para el desarrollo local:
 
@@ -112,6 +113,32 @@ Los servicios y precios ya no se mantienen en el Markdown. Al cambiar un
 servicio en PostgreSQL no hay que reindexar Chroma; el catálogo se consulta
 de nuevo cuando el agente llama a la herramienta.
 
+### Horario del negocio: capa de datos
+
+`business_settings` guarda la zona horaria IANA `America/Montevideo`.
+`weekly_hours` guarda una fila por franja y día ISO (lunes = 1, domingo = 7),
+con horas locales sin fecha ni offset. Las excepciones por fecha pueden marcar
+un cierre (sin franjas asociadas) o reemplazar el horario habitual con una o más
+franjas. Los intervalos incluyen la apertura y excluyen el cierre
+(`[inicio, fin)`). Esta estructura no crea ni calcula turnos.
+
+Después de aplicar la migración, carga los datos ficticios:
+
+```powershell
+uv run --env-file .env python -m seed_business_schedule
+```
+
+El script carga lunes a viernes de 10:00 a 19:00 y sábado de 10:00 a 14:00;
+la ausencia de filas representa el domingo cerrado. Solo carga si las tablas de
+configuración y horario semanal están vacías, y falla sin modificar datos
+existentes. No crea excepciones de calendario.
+
+**Transición pendiente:** el agente todavía consulta el horario en
+`data/knowledge/salon.md`; aún no lee estas tablas. Hasta conectar una consulta
+de solo lectura al agente, mantener temporalmente ambos datos sincronizados.
+Después se retirará el horario del Markdown y se reindexará Chroma. Esta etapa
+no ofrece disponibilidad ni gestiona citas.
+
 `database.py` lee la contraseña del entorno y construye la conexión sin
 incluirla en el código. Por defecto utiliza la base y el usuario de Compose en
 `127.0.0.1:55432`; `IRIS_POSTGRES_HOST` e `IRIS_POSTGRES_PORT` permiten cambiar
@@ -167,9 +194,10 @@ decide cuándo llamar a la herramienta, por lo que las instrucciones no
 garantizan que la consulte en cada respuesta.
 
 Esta es una solución para ejecución local. El almacenamiento, la ruta y el
-acceso a Chroma en un despliegue remoto requieren un diseño y pruebas. Los
-horarios son texto de demostración, no una fuente operativa para gestionar
-disponibilidad o citas.
+acceso a Chroma en un despliegue remoto requieren un diseño y pruebas. El
+horario de Markdown sigue siendo la fuente de respuesta del agente durante la
+transición; las tablas PostgreSQL aún no se consultan desde el agente. Ninguna
+de las dos fuentes permite gestionar disponibilidad o citas.
 
 ## Experimento: API local y trazas
 
