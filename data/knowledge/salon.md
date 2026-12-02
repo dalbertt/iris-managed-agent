@@ -12,7 +12,7 @@ Este asistente todavía no puede cancelar ni gestionar citas.
 ### ¿Necesito una cita?
 
 Recomendamos reservar una cita antes de visitar el salón. Este asistente
-todavía no puede consultar disponibilidad ni reservar.
+puede consultar una hora concreta, pero todavía no puede reservar.
 
 ### ¿Aceptan pagos con tarjeta?
 

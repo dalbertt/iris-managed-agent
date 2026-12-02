@@ -10,6 +10,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from unittest.mock import patch
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy import func, inspect, select, text
@@ -31,6 +32,7 @@ from seed_business_schedule import (
     seed_business_schedule,
 )
 from seed_services import seed_services
+from tools.availability import _local_to_utc, consultar_disponibilidad
 from tools.schedule import consultar_horarios
 from tools.services import listar_servicios
 
@@ -63,6 +65,7 @@ class AgentToolRegistrationTests(unittest.TestCase):
             get_agent.cache_clear()
 
         self.assertIn(consultar_horarios, create_agent.call_args.kwargs["tools"])
+        self.assertIn(consultar_disponibilidad, create_agent.call_args.kwargs["tools"])
 
 
 @unittest.skipUnless(
@@ -324,6 +327,106 @@ class DatabaseIntegrationTests(unittest.TestCase):
         self.assertEqual(regular["intervalos"][0]["abre"], time(10).isoformat())
         self.assertEqual(create_engine.return_value.dispose.call_count, 4)
 
+    def test_availability_uses_hours_exceptions_appointments_and_local_clock(self) -> None:
+        self.create_isolated_appointment_tables()
+        for table in (
+            BusinessSettings.__table__,
+            WeeklyHours.__table__,
+            ScheduleException.__table__,
+            ScheduleExceptionInterval.__table__,
+        ):
+            table.create(self.connection)
+        self.session.add(BusinessSettings(id=1, timezone_name=BUSINESS_TIMEZONE))
+        self.session.add_all(
+            WeeklyHours(weekday=day, opens_at=time(10), closes_at=time(19))
+            for day in range(1, 8)
+        )
+        self.session.add_all([
+            Service(id=1, name="Una hora", price=100, currency="UYU", duration_minutes=60),
+            Service(id=2, name="Corto", price=100, currency="UYU", duration_minutes=20),
+            Service(id=3, name="Inactivo", price=100, currency="UYU",
+                    duration_minutes=45, active=False),
+            Service(id=4, name="Intermedio", price=100, currency="UYU", duration_minutes=45),
+        ])
+        self.session.add_all([
+            ScheduleException(id=1, exception_date=date(2030, 1, 4)),
+            ScheduleException(id=2, exception_date=date(2030, 1, 5)),
+        ])
+        self.session.flush()
+        self.session.add(ScheduleExceptionInterval(
+            exception_id=2, opens_at=time(12), closes_at=time(13),
+        ))
+        self.session.add_all([
+            Appointment(
+                service_id=1,
+                starts_at=datetime(2030, 1, 3, 13, 30, tzinfo=timezone.utc),
+                ends_at=datetime(2030, 1, 3, 14, 30, tzinfo=timezone.utc),
+                status="confirmed",
+            ),
+            Appointment(
+                service_id=1,
+                starts_at=datetime(2030, 1, 3, 15, 0, tzinfo=timezone.utc),
+                ends_at=datetime(2030, 1, 3, 16, 0, tzinfo=timezone.utc),
+                status="cancelled",
+            ),
+        ])
+        self.session.flush()
+
+        with patch("tools.availability.create_database_engine") as create_engine, \
+             patch("tools.availability.Session", return_value=nullcontext(self.session)), \
+             patch("tools.availability._utc_now",
+                   return_value=datetime(2030, 1, 2, 2, 30, tzinfo=timezone.utc)):
+            cases = (
+                (1, "2030-01-02", "10:10", "disponible"),
+                (1, "2030-01-03", "10:10", "ocupado"),
+                (1, "2030-01-03", "11:00", "ocupado"),
+                (2, "2030-01-03", "10:10", "disponible"),
+                (1, "2030-01-03", "11:30", "disponible"),
+                (1, "2030-01-03", "12:10", "disponible"),
+                (1, "2030-01-03", "18:00", "disponible"),
+                (1, "2030-01-03", "18:01", "fuera_del_horario"),
+                (2, "2030-01-03", "18:40", "disponible"),
+                (4, "2030-01-03", "18:15", "disponible"),
+                (1, "2030-01-04", "10:00", "fuera_del_horario"),
+                (1, "2030-01-05", "12:00", "disponible"),
+                (1, "2030-01-05", "11:30", "fuera_del_horario"),
+                (1, "2030-01-01", "23:30", "inicio_no_futuro"),
+                (1, "2030-01-31", "10:00", "disponible"),
+                (1, "2030-02-01", "10:00", "fuera_del_horizonte"),
+            )
+            for service_id, day, hour, reason in cases:
+                with self.subTest(day=day, hour=hour, service_id=service_id):
+                    result = json.loads(consultar_disponibilidad.invoke(
+                        {"servicio_id": service_id, "fecha": day, "hora": hour}
+                    ))
+                    self.assertEqual(result["motivo"], reason)
+                    self.assertEqual(result["disponible"], reason == "disponible")
+                    self.assertTrue(result["no_reserva"])
+                    self.assertEqual(result["zona_horaria"], BUSINESS_TIMEZONE)
+            for service_id in (3, 999):
+                with self.assertRaisesRegex(ValueError, "no existe o no está activo"):
+                    consultar_disponibilidad.invoke(
+                        {"servicio_id": service_id, "fecha": "2030-01-03", "hora": "10:00"}
+                    )
+
+            self.session.add(WeeklyHours(weekday=1, opens_at=time(11), closes_at=time(12)))
+            self.session.flush()
+            with self.assertRaisesRegex(RuntimeError, "solapadas"):
+                consultar_disponibilidad.invoke(
+                    {"servicio_id": 1, "fecha": "2030-01-03", "hora": "12:00"}
+                )
+            settings = self.session.get(BusinessSettings, 1)
+            settings.timezone_name = "Zona/Inexistente"
+            self.session.flush()
+            with self.assertRaisesRegex(RuntimeError, "zona horaria configurada"):
+                consultar_disponibilidad.invoke(
+                    {"servicio_id": 1, "fecha": "2030-01-03", "hora": "12:00"}
+                )
+        self.assertEqual(
+            create_engine.return_value.execution_options.call_args.kwargs["isolation_level"],
+            "REPEATABLE READ",
+        )
+
     def test_appointment_integrity_and_cancelled_intervals(self) -> None:
         self.create_isolated_appointment_tables()
         service = Service(
@@ -447,6 +550,7 @@ class DatabaseIntegrationTests(unittest.TestCase):
             with patch("tools.services.Session", return_value=nullcontext(self.session)):
                 result = json.loads(listar_servicios.invoke({}))
         self.assertEqual(result, [{
+            "id": self.session.scalar(select(Service.id).where(Service.name == "Activa")),
             "nombre": "Activa", "descripcion": "Detalle", "precio": "125.50",
             "moneda": "UYU", "duracion_minutos": 45,
         }])
@@ -486,6 +590,35 @@ class ScheduleToolTests(unittest.TestCase):
             ):
                 with self.assertRaisesRegex(RuntimeError, "fallo de conexión"):
                     consultar_horarios.invoke({})
+        create_engine.return_value.dispose.assert_called_once()
+
+
+class AvailabilityToolTests(unittest.TestCase):
+    def test_invalid_inputs_are_explicit_before_connecting(self) -> None:
+        with patch("tools.availability.create_database_engine") as create_engine:
+            for values in (
+                {"servicio_id": 1, "fecha": "2030-02-30", "hora": "10:00"},
+                {"servicio_id": 1, "fecha": "2030-01-03", "hora": "10:7"},
+                {"servicio_id": 1, "fecha": "2030-01-03", "hora": "25:00"},
+                {"servicio_id": 0, "fecha": "2030-01-03", "hora": "10:00"},
+            ):
+                with self.subTest(values=values), self.assertRaises(ValueError):
+                    consultar_disponibilidad.invoke(values)
+        create_engine.assert_not_called()
+
+    def test_ambiguous_and_nonexistent_local_times_are_rejected(self) -> None:
+        zone = ZoneInfo("America/New_York")
+        for local in (datetime(2026, 3, 8, 2, 30), datetime(2026, 11, 1, 1, 30)):
+            with self.subTest(local=local), self.assertRaisesRegex(ValueError, "ambigua o inexistente"):
+                _local_to_utc(local, zone)
+
+    def test_database_failure_is_not_reported_as_unavailable(self) -> None:
+        with patch("tools.availability.create_database_engine") as create_engine:
+            with patch("tools.availability.Session", side_effect=RuntimeError("fallo de conexión")):
+                with self.assertRaisesRegex(RuntimeError, "fallo de conexión"):
+                    consultar_disponibilidad.invoke(
+                        {"servicio_id": 1, "fecha": "2030-01-03", "hora": "10:00"}
+                    )
         create_engine.return_value.dispose.assert_called_once()
 
 

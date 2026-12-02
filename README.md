@@ -13,6 +13,7 @@ trazas. El objetivo posterior es una demo pública autogestionada.
 - `agent.py` e `identity.py`: configuración MDA anterior, conservada por ahora.
 - `instructions.md`: instrucciones que el agente carga en cada conversación.
 - `tools/knowledge.py`: indexación y búsqueda del conocimiento.
+- `tools/availability.py`: consulta de disponibilidad para una hora concreta.
 - `tools/schedule.py`: consulta de solo lectura de horarios en PostgreSQL.
 - `tools/services.py`: consulta de servicios activos en PostgreSQL.
 - `middleware/` y `skills/`: espacio para futuras integraciones.
@@ -23,9 +24,9 @@ trazas. El objetivo posterior es una demo pública autogestionada.
 - `migrations/` y `alembic.ini`: migraciones versionadas de la base.
 - `pyproject.toml` y `uv.lock`: dependencias del proyecto.
 
-El agente puede consultar servicios y horarios ficticios en PostgreSQL, y
-políticas y FAQ mediante Chroma local. No está conectado a Iris Platform ni
-consulta o modifica datos reales.
+El agente puede consultar servicios, horarios y disponibilidad ficticios en
+PostgreSQL, y políticas y FAQ mediante Chroma local. No está conectado a Iris
+Platform ni consulta o modifica datos reales.
 
 ## Preparación inicial
 
@@ -99,7 +100,8 @@ PostgreSQL asigna el estado activo por defecto. Solo funciona si la tabla
 sincroniza ni actualiza servicios existentes; no es una migración.
 
 `listar_servicios` consulta la tabla al ejecutarse y devuelve únicamente los
-servicios activos, con nombre, descripción opcional, precio, moneda y duración.
+servicios activos, con identificador, nombre, descripción opcional, precio,
+moneda y duración.
 Una lista vacía significa que no hay servicios activos; un error de conexión
 no se convierte en una lista vacía. La herramienta es de solo lectura y no
 permite al modelo escribir SQL arbitrario. El modelo decide si la llama, por
@@ -138,7 +140,26 @@ existentes. No crea excepciones de calendario.
 y las excepciones registradas; con una fecha `YYYY-MM-DD` calcula el horario
 efectivo de ese día. Una excepción reemplaza el horario semanal; sin franjas
 significa cerrado. Las horas siempre son locales a la zona horaria del negocio.
-La herramienta no calcula turnos disponibles ni gestiona citas.
+La herramienta consulta apertura; no calcula disponibilidad ni gestiona citas.
+
+### Consulta de disponibilidad
+
+`consultar_disponibilidad` recibe el identificador de un servicio activo,
+una fecha local `YYYY-MM-DD` y una hora local `HH:MM`. Calcula el fin usando
+la duración del servicio, comprueba el horario efectivo y las excepciones, y
+rechaza solapamientos con citas confirmadas. Las citas canceladas no bloquean;
+una cita puede terminar justo cuando empieza otra o cuando cierra el salón.
+Se admiten horas concretas como 10:07, sin descansos ni sugerencias automáticas.
+
+Solo admite inicios futuros hasta el final de la fecha local actual más 30 días.
+El reloj se consulta en UTC y se convierte a la zona IANA configurada para el
+negocio, independientemente de la zona del servidor. Horas locales ambiguas o
+inexistentes, zonas no disponibles y franjas solapadas se rechazan con un error
+explícito. `tzdata` provee datos IANA en entornos que no los incluyen.
+Las lecturas de una consulta usan una instantánea coherente de PostgreSQL.
+
+**Consultar no reserva:** el horario puede ocuparse después de la respuesta.
+La reserva y la confirmación siguen pendientes; la tool no escribe citas.
 
 ### Modelo de citas
 
@@ -152,8 +173,8 @@ Una restricción de exclusión GiST impide que dos citas confirmadas se solapen,
 incluso si se insertan simultáneamente. Se usa `[inicio, fin)`, de modo que
 dos citas contiguas son válidas; las canceladas no ocupan agenda.
 Esta restricción no comprueba horarios, servicio activo ni confirmación del
-usuario. Todavía no existen operaciones de reserva, cancelación, disponibilidad
-ni autorización por sesión. No es seguro habilitar escrituras públicas con
+usuario. Todavía no existen operaciones de reserva, cancelación ni autorización
+por sesión. No es seguro habilitar escrituras públicas con
 solo este modelo.
 
 `database.py` lee la contraseña del entorno y construye la conexión sin
@@ -214,8 +235,8 @@ garantizan que la consulte en cada respuesta.
 Esta es una solución para ejecución local. El almacenamiento, la ruta y el
 acceso a Chroma en un despliegue remoto requieren un diseño y pruebas. Los
 horarios se retiraron del Markdown y el índice se reconstruyó; PostgreSQL es
-ahora la fuente para responder sobre horas de apertura. Esto no permite
-gestionar disponibilidad ni citas.
+ahora la fuente para responder sobre horas de apertura y disponibilidad.
+El agente todavía no puede reservar ni gestionar citas.
 
 ## Experimento: API local y trazas
 

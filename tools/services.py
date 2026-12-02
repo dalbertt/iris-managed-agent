@@ -20,6 +20,7 @@ def listar_servicios() -> str:
             return json.dumps(
                 [
                     {
+                        "id": service.id,
                         "nombre": service.name,
                         "descripcion": service.description,
                         "precio": str(service.price),
