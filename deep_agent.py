@@ -4,6 +4,7 @@ from pathlib import Path
 from deepagents import create_deep_agent
 
 from agent_config import MODEL
+from middleware.business_time import BusinessTimeMiddleware
 from tools.availability import consultar_disponibilidad
 from tools.knowledge import buscar_conocimiento
 from tools.schedule import consultar_horarios
@@ -17,5 +18,6 @@ def get_agent():
         model=MODEL,
         tools=[buscar_conocimiento, listar_servicios, consultar_horarios, consultar_disponibilidad],
         system_prompt=instructions,
+        middleware=[BusinessTimeMiddleware()],
         name="iris-local-api",
     )

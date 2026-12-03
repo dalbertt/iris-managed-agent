@@ -1,19 +1,16 @@
 import json
 import re
 from datetime import datetime, time, timedelta, timezone
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from langchain.tools import tool
 from sqlalchemy import exists, select
 from sqlalchemy.orm import Session
 
+from business_time import business_timezone, utc_now as _utc_now
 from database import create_database_engine
 from models import Appointment, BusinessSettings, Service
 from tools.schedule import _get_exceptions, _get_weekly_hours, _parse_date
-
-
-def _utc_now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 def _local_to_utc(value: datetime, zone: ZoneInfo) -> datetime:
@@ -57,13 +54,7 @@ def consultar_disponibilidad(servicio_id: int, fecha: str, hora: str) -> str:
             settings = session.get(BusinessSettings, 1)
             if settings is None:
                 raise RuntimeError("No hay configuración horaria del negocio en PostgreSQL.")
-            try:
-                zone = ZoneInfo(settings.timezone_name)
-            except (ZoneInfoNotFoundError, ValueError) as exc:
-                raise RuntimeError(
-                    f"La zona horaria configurada no es válida o no está disponible: "
-                    f"{settings.timezone_name}."
-                ) from exc
+            zone = business_timezone(settings.timezone_name)
 
             service = session.get(Service, servicio_id)
             if service is None or not service.active:

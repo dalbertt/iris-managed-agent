@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from deep_agent import get_agent
 from database import create_database_engine, database_url
+from middleware.business_time import business_time_context
 from models import (
     Appointment,
     BusinessSettings,
@@ -82,6 +83,15 @@ class DatabaseIntegrationTests(unittest.TestCase):
         self.addCleanup(self.transaction.rollback)
         self.session = Session(bind=self.connection)
         self.addCleanup(self.session.close)
+
+    def test_business_time_context_reads_postgresql_timezone(self) -> None:
+        settings = self.session.get(BusinessSettings, 1)
+        self.assertIsNotNone(settings, "La configuración horaria debe estar cargada.")
+        instant = datetime(2030, 1, 2, 2, 30, tzinfo=timezone.utc)
+        with patch("middleware.business_time.utc_now", return_value=instant):
+            context = business_time_context()
+        self.assertIn(settings.timezone_name, context)
+        self.assertIn(instant.astimezone(ZoneInfo(settings.timezone_name)).isoformat(), context)
 
     def test_service_defaults_and_database_constraints(self) -> None:
         service = Service(

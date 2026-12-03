@@ -16,7 +16,9 @@ trazas. El objetivo posterior es una demo pública autogestionada.
 - `tools/availability.py`: consulta de disponibilidad para una hora concreta.
 - `tools/schedule.py`: consulta de solo lectura de horarios en PostgreSQL.
 - `tools/services.py`: consulta de servicios activos en PostgreSQL.
-- `middleware/` y `skills/`: espacio para futuras integraciones.
+- `business_time.py`: reloj UTC y validación de la zona horaria del negocio.
+- `middleware/business_time.py`: contexto horario para cada llamada al modelo.
+- `skills/`: espacio para futuras integraciones.
 - `compose.yaml`: PostgreSQL local aislado para las siguientes etapas.
 - `database.py` y `models.py`: conexión PostgreSQL y modelos operativos.
 - `seed_services.py`: carga inicial del catálogo ficticio en PostgreSQL.
@@ -143,6 +145,18 @@ significa cerrado. Las horas siempre son locales a la zona horaria del negocio.
 La herramienta consulta apertura; no calcula disponibilidad ni gestiona citas.
 
 ### Consulta de disponibilidad
+
+Antes de cada llamada al modelo, un middleware lee la zona horaria del negocio
+en PostgreSQL, convierte la hora actual UTC y añade la fecha y hora locales al
+prompt. Así el modelo dispone de una referencia para interpretar «hoy» o
+«mañana», aunque puede equivocarse y sus instrucciones no garantizan su uso.
+Si falla la conexión, se registra el error y se proporciona UTC indicando que
+la zona local es desconocida; no debe interpretarse UTC como hora del negocio.
+Las herramientas de horarios y disponibilidad siguen necesitando PostgreSQL.
+Una configuración ausente o zona inválida produce un error explícito.
+El middleware limita el establecimiento de la conexión a 5 segundos; no limita
+el tiempo de una consulta que se bloquee después de conectar. Las herramientas
+mantienen sus propios límites actuales.
 
 `consultar_disponibilidad` recibe el identificador de un servicio activo,
 una fecha local `YYYY-MM-DD` y una hora local `HH:MM`. Calcula el fin usando
