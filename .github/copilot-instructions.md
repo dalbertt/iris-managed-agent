@@ -16,6 +16,7 @@ Al evaluar decisiones de diseño o arquitectura, considera los principios que se
 
 ## Desarrollo guiado por pruebas
 
+- No realices pruebas en LangSmith Studio: el usuario se encarga de ellas. Indica qué debe verificar cuando sea necesario.
 - Antes de implementar una funcionalidad o corregir un comportamiento, propone y acuerda con el usuario los casos relevantes de éxito, fallo y borde, así como los casos excluidos del alcance. Usa esta conversación para aclarar el requerimiento y espera su confirmación antes de realizar cambios.
 - Usa TDD por defecto en ciclos pequeños **Red → Green → Refactor**: escribe una prueba de comportamiento y verifica que falla por el motivo esperado; implementa lo mínimo necesario para que pase; luego mejora el diseño sin cambiar el comportamiento y vuelve a ejecutar las pruebas pertinentes. No es necesario escribir todas las pruebas antes de la implementación.
 - Explica qué comportamiento verifica cada ciclo y comunica los resultados observados. Elige pruebas adecuadas al riesgo: los mocks sirven para aislar lógica, pero no demuestran por sí solos el funcionamiento de la base de datos, servicios externos o un flujo completo.
