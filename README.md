@@ -15,6 +15,7 @@ trazas. El objetivo posterior es una demo pública autogestionada.
 - `tools/knowledge.py`: indexación y búsqueda del conocimiento.
 - `tools/availability.py`: consulta de disponibilidad para una hora concreta.
 - `booking.py` y `tools/booking.py`: propuestas y reservas anónimas en Studio.
+- `notifications.py`: envío de avisos de reserva a Telegram.
 - `middleware/booking_approval.py`: resumen de la propuesta para aprobación.
 - `tools/schedule.py`: consulta de solo lectura de horarios en PostgreSQL.
 - `tools/services.py`: consulta de servicios activos en PostgreSQL.
@@ -201,6 +202,35 @@ zona o servicios realizados por un administrador. No hay usuarios ni propiedad:
 todas las citas comparten la agenda de prueba. No se admiten datos personales,
 cancelación ni reprogramación. Esta función no está habilitada en la API y no
 es apropiada para uso público o datos reales.
+
+### Avisos de citas por Telegram
+
+Configura en `.env` el token del bot como `IRIS_TELEGRAM_BOT_TOKEN` y el
+identificador del chat privado como `IRIS_TELEGRAM_CHAT_ID`. No compartas
+esos valores. Inicia una conversación con el bot; puedes consultar el chat
+con [getUpdates](https://core.telegram.org/bots/api#getupdates) desde tu
+entorno local sin publicar la URL con el token ni los mensajes devueltos.
+Si el bot tiene un webhook activo, `getUpdates` no funciona hasta retirarlo.
+Reinicia Studio después de cambiar la configuración.
+
+Al crear una cita se guarda el evento en la misma transacción; después del
+commit se intenta enviar un mensaje con el servicio y el horario. El envío
+tiene un timeout de 5 segundos. Telegram solo se llama una vez por evento:
+repetir la confirmación no reenvía ni crea otro evento. No hay worker ni
+reintento automático. Si falta la configuración o falla el envío, la cita
+sigue confirmada y el resultado de la tool indica el estado del aviso.
+
+Los estados de `notification_events` son `pending` (pendiente de envío),
+`sending` (intento iniciado), `sent` (Telegram lo aceptó), `failed` (fallo
+conocido) y `unknown` (resultado incierto). Si el proceso termina durante el
+envío, `sending` también debe tratarse como incierto. Ante un timeout Telegram
+podría haber recibido el mensaje; revisa antes de reenviar manualmente.
+No se garantiza la entrega ni la lectura y no se proporciona un comando de
+reenvío automático. Para revisar eventos sin revelar credenciales:
+
+```powershell
+docker compose exec postgres psql -U iris -d iris_demo -c "SELECT id, appointment_id, status, error_code FROM notification_events ORDER BY id DESC;"
+```
 
 ### Modelo de citas
 

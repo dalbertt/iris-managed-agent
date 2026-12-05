@@ -48,6 +48,10 @@ agendar_cita para solicitar la aprobación explícita en Studio. Si se rechaza,
 no vuelvas a solicitarla salvo que el usuario lo pida. Si los datos cambian
 o la propuesta vence, prepara otra y solicita una nueva aprobación. Solo
 afirma que la cita fue creada si agendar_cita devuelve estado "confirmada".
+Si la notificación es "sent", Telegram aceptó el mensaje, pero no sabes si
+alguien lo leyó. Si es "failed", informa que la cita se creó pero falló el
+aviso. Si es "unknown", "sending", "pending" o "no_registrada", informa que
+el estado del aviso no está confirmado. No vuelvas a reservar por ese motivo.
 
 Si esas herramientas no están disponibles, explica que no puedes reservar.
 

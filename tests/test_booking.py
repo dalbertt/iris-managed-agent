@@ -16,6 +16,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 from sqlalchemy import create_engine, func, select, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 import booking
@@ -26,6 +27,7 @@ from models import (
     Appointment,
     BusinessSettings,
     BookingProposal,
+    NotificationEvent,
     ScheduleException,
     ScheduleExceptionInterval,
     Service,
@@ -136,6 +138,9 @@ class BookingTests(unittest.TestCase):
             importlib.import_module(
                 "migrations.versions.19d7f0ab2c41_create_booking_proposals"
             ).upgrade()
+            importlib.import_module(
+                "migrations.versions.2f38d61a0c9b_create_notification_events"
+            ).upgrade()
         self.session = Session(bind=self.connection)
         self.addCleanup(self.session.close)
         self.session.add_all([
@@ -149,6 +154,7 @@ class BookingTests(unittest.TestCase):
     def test_prepare_confirm_and_retry_once(self) -> None:
         proposal = prepare_booking(self.session, 1, "2030-01-03", "10:00", self.now)
         self.assertEqual(self.session.scalar(select(func.count()).select_from(Appointment)), 0)
+        self.assertEqual(self.session.scalar(select(func.count()).select_from(NotificationEvent)), 0)
         self.assertEqual(proposal["servicio"], "Servicio demo")
         self.assertEqual(proposal["duracion_minutos"], 60)
         self.assertEqual(proposal["vence"], (self.now + timedelta(minutes=15)).isoformat())
@@ -160,6 +166,10 @@ class BookingTests(unittest.TestCase):
         self.assertEqual(result["estado"], "confirmada")
         self.assertEqual(result["cita_id"], retry["cita_id"])
         self.assertEqual(self.session.scalar(select(func.count()).select_from(Appointment)), 1)
+        self.assertEqual(self.session.scalar(select(func.count()).select_from(NotificationEvent)), 1)
+        event = self.session.scalar(select(NotificationEvent))
+        self.assertEqual(event.appointment_id, result["cita_id"])
+        self.assertEqual(event.status, "pending")
 
     def test_expired_changed_or_occupied_proposal_does_not_create_appointment(self) -> None:
         first = prepare_booking(self.session, 1, "2030-01-03", "10:00", self.now)
@@ -192,7 +202,17 @@ class BookingTests(unittest.TestCase):
             "ocupado",
         )
         self.assertEqual(self.session.scalar(select(func.count()).select_from(Appointment)), 1)
+        self.assertEqual(self.session.scalar(select(func.count()).select_from(NotificationEvent)), 0)
         self.assertEqual(self.session.scalar(select(func.count()).select_from(BookingProposal)), 3)
+
+    def test_booking_and_notification_roll_back_together(self) -> None:
+        proposal = prepare_booking(self.session, 1, "2030-01-03", "10:00", self.now)
+        with self.assertRaisesRegex(RuntimeError, "fallo simulado"):
+            with self.session.begin_nested():
+                confirm_booking(self.session, proposal["propuesta_id"], self.now)
+                raise RuntimeError("fallo simulado")
+        self.assertEqual(self.session.scalar(select(func.count()).select_from(Appointment)), 0)
+        self.assertEqual(self.session.scalar(select(func.count()).select_from(NotificationEvent)), 0)
 
 
 @unittest.skipUnless(
@@ -218,6 +238,9 @@ class BookingConcurrencyTests(unittest.TestCase):
                 ).upgrade()
                 importlib.import_module(
                     "migrations.versions.19d7f0ab2c41_create_booking_proposals"
+                ).upgrade()
+                importlib.import_module(
+                    "migrations.versions.2f38d61a0c9b_create_notification_events"
                 ).upgrade()
             connection.execute(BusinessSettings.__table__.insert().values(
                 id=1, timezone_name="America/Montevideo"
@@ -269,20 +292,84 @@ class BookingConcurrencyTests(unittest.TestCase):
         with patch("tools.booking.create_database_engine", side_effect=isolated_engine), \
              patch("booking.utc_now", return_value=now), \
              patch("booking._availability", side_effect=synchronized_availability), \
+             patch("notifications.send_telegram", return_value=("sent", None)) as send, \
              ThreadPoolExecutor(max_workers=2) as pool:
             futures = [
                 pool.submit(agendar_cita.invoke, {"propuesta_id": item["propuesta_id"]})
                 for item in proposals
             ]
             results = [json.loads(future.result(timeout=15)) for future in futures]
+            successful_index = next(
+                index for index, result in enumerate(results) if result["estado"] == "confirmada"
+            )
+            retry = json.loads(agendar_cita.invoke({
+                "propuesta_id": proposals[successful_index]["propuesta_id"]
+            }))
+            self.assertEqual(retry["notificacion"], "sent")
+            send.assert_called_once()
+            engine = isolated_engine()
+            try:
+                with Session(engine) as session, session.begin():
+                    uncertain = prepare_booking(session, 1, "2030-01-03", "11:00", now)
+            finally:
+                engine.dispose()
+            send.return_value = ("unknown", "network_error")
+            with self.assertLogs("notifications", level="WARNING"):
+                timeout_result = json.loads(agendar_cita.invoke({
+                    "propuesta_id": uncertain["propuesta_id"]
+                }))
+            self.assertEqual(timeout_result["estado"], "confirmada")
+            self.assertEqual(timeout_result["notificacion"], "unknown")
+            self.assertEqual(
+                json.loads(agendar_cita.invoke({
+                    "propuesta_id": uncertain["propuesta_id"]
+                }))["notificacion"],
+                "unknown",
+            )
+            self.assertEqual(send.call_count, 2)
+
+            engine = isolated_engine()
+            try:
+                with Session(engine) as session, session.begin():
+                    failed = prepare_booking(session, 1, "2030-01-03", "12:00", now)
+                    db_error = prepare_booking(session, 1, "2030-01-03", "13:00", now)
+            finally:
+                engine.dispose()
+            send.return_value = ("failed", "missing_configuration")
+            with self.assertLogs("notifications", level="WARNING"):
+                failure_result = json.loads(agendar_cita.invoke({
+                    "propuesta_id": failed["propuesta_id"]
+                }))
+            self.assertEqual(failure_result["estado"], "confirmada")
+            self.assertEqual(failure_result["notificacion"], "failed")
+
+            with patch("notifications.Session", side_effect=OperationalError(
+                "sentencia con secreto", {}, Exception("secreto")
+            )), self.assertLogs("notifications", level="ERROR") as logs:
+                error_result = json.loads(agendar_cita.invoke({
+                    "propuesta_id": db_error["propuesta_id"]
+                }))
+            self.assertEqual(error_result["estado"], "confirmada")
+            self.assertEqual(error_result["notificacion"], "unknown")
+            self.assertNotIn("secreto", " ".join(logs.output))
+            self.assertEqual(
+                json.loads(agendar_cita.invoke({
+                    "propuesta_id": db_error["propuesta_id"]
+                }))["notificacion"],
+                "pending",
+            )
+            self.assertEqual(send.call_count, 3)
 
         self.assertEqual(sorted(result["estado"] for result in results), ["confirmada", "rechazada"])
         rejected = next(result for result in results if result["estado"] == "rechazada")
+        confirmed = next(result for result in results if result["estado"] == "confirmada")
+        self.assertEqual(confirmed["notificacion"], "sent")
         self.assertEqual(rejected["motivo"], "ocupado")
         engine = isolated_engine()
         try:
             with Session(engine) as session:
-                self.assertEqual(session.scalar(select(func.count()).select_from(Appointment)), 1)
+                self.assertEqual(session.scalar(select(func.count()).select_from(Appointment)), 4)
+                self.assertEqual(session.scalar(select(func.count()).select_from(NotificationEvent)), 4)
         finally:
             engine.dispose()
 

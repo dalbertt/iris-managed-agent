@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from business_time import business_timezone, utc_now
-from models import Appointment, BookingProposal, BusinessSettings, Service
+from models import Appointment, BookingProposal, BusinessSettings, NotificationEvent, Service
 from tools.availability import _availability, _parse_request
 
 
@@ -25,6 +25,8 @@ class BookingResult(TypedDict):
     estado: str
     cita_id: NotRequired[int]
     motivo: NotRequired[str]
+    notificacion_id: NotRequired[int]
+    notificacion: NotRequired[str]
 
 
 def proposal_preview(proposal: BookingProposal) -> BookingPreview:
@@ -77,7 +79,16 @@ def confirm_booking(
     if proposal is None:
         raise ValueError("La propuesta no existe.")
     if proposal.appointment_id is not None:
-        return {"estado": "confirmada", "cita_id": proposal.appointment_id}
+        event = session.scalar(
+            select(NotificationEvent).where(
+                NotificationEvent.appointment_id == proposal.appointment_id
+            )
+        )
+        return {
+            "estado": "confirmada",
+            "cita_id": proposal.appointment_id,
+            "notificacion": event.status if event is not None else "no_registrada",
+        }
     if now is None:
         now = utc_now()
     if now >= proposal.expires_at:
@@ -115,5 +126,18 @@ def confirm_booking(
     session.add(appointment)
     session.flush()
     proposal.appointment_id = appointment.id
+    local_end = proposal.ends_at.astimezone(business_timezone(proposal.timezone_name))
+    event = NotificationEvent(
+        appointment_id=appointment.id,
+        message=(
+            f"Nueva cita #{appointment.id}\n"
+            f"Servicio: {proposal.service_name}\n"
+            f"Inicio: {local_start.isoformat()}\n"
+            f"Fin: {local_end.isoformat()}\n"
+            f"Zona horaria: {proposal.timezone_name}"
+        ),
+        status="pending",
+    )
+    session.add(event)
     session.flush()
-    return {"estado": "confirmada", "cita_id": appointment.id}
+    return {"estado": "confirmada", "cita_id": appointment.id, "notificacion_id": event.id}

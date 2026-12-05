@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from booking import confirm_booking, prepare_booking
 from business_time import utc_now
 from database import create_database_engine
+from notifications import send_notification
 
 
 logger = logging.getLogger(__name__)
@@ -34,7 +35,6 @@ def agendar_cita(propuesta_id: str) -> str:
             try:
                 with Session(engine) as session, session.begin():
                     result = confirm_booking(session, propuesta_id)
-                return json.dumps(result, ensure_ascii=False)
             except IntegrityError as exc:
                 diagnostic = getattr(exc.orig, "diag", None)
                 if (
@@ -48,6 +48,11 @@ def agendar_cita(propuesta_id: str) -> str:
                 if getattr(exc.orig, "sqlstate", None) != "40P01" or attempt:
                     raise
                 logger.warning("Interbloqueo al agendar; se reintentará la transacción.")
+                continue
+            event_id = result.pop("notificacion_id", None)
+            if event_id is not None:
+                result["notificacion"] = send_notification(engine, event_id)
+            return json.dumps(result, ensure_ascii=False)
         raise RuntimeError("No se pudo completar la reserva.")
     finally:
         engine.dispose()
