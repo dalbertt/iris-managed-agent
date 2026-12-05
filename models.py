@@ -1,5 +1,6 @@
 from datetime import date, datetime, time
 from decimal import Decimal
+from uuid import UUID, uuid4
 
 from sqlalchemy import (
     Boolean,
@@ -13,6 +14,7 @@ from sqlalchemy import (
     Text,
     Time as SQLTime,
     UniqueConstraint,
+    Uuid,
     func,
     text,
 )
@@ -130,3 +132,25 @@ class Appointment(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+
+
+class BookingProposal(Base):
+    __tablename__ = "booking_proposals"
+    __table_args__ = (
+        CheckConstraint(
+            "isfinite(starts_at) AND isfinite(ends_at) AND starts_at < ends_at",
+            name="ck_booking_proposals_valid_interval",
+        ),
+        CheckConstraint("duration_minutes > 0", name="ck_booking_proposals_duration_positive"),
+        UniqueConstraint("appointment_id", name="uq_booking_proposals_appointment"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    service_id: Mapped[int] = mapped_column(ForeignKey("services.id"), nullable=False)
+    service_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    duration_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
+    timezone_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    appointment_id: Mapped[int | None] = mapped_column(ForeignKey("appointments.id"))

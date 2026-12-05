@@ -34,6 +34,7 @@ from seed_business_schedule import (
 )
 from seed_services import seed_services
 from tools.availability import _local_to_utc, consultar_disponibilidad
+from tools.booking import agendar_cita, preparar_reserva
 from tools.schedule import consultar_horarios
 from tools.services import listar_servicios
 
@@ -67,6 +68,24 @@ class AgentToolRegistrationTests(unittest.TestCase):
 
         self.assertIn(consultar_horarios, create_agent.call_args.kwargs["tools"])
         self.assertIn(consultar_disponibilidad, create_agent.call_args.kwargs["tools"])
+
+    def test_booking_is_enabled_only_for_studio(self) -> None:
+        get_agent.cache_clear()
+        try:
+            with patch("deep_agent.create_deep_agent") as create_agent:
+                get_agent()
+                get_agent(studio_booking=True)
+        finally:
+            get_agent.cache_clear()
+
+        api_config, studio_config = [call.kwargs for call in create_agent.call_args_list]
+        self.assertNotIn(agendar_cita, api_config["tools"])
+        self.assertIn(preparar_reserva, studio_config["tools"])
+        self.assertIn(agendar_cita, studio_config["tools"])
+        self.assertEqual(
+            studio_config["interrupt_on"]["agendar_cita"]["allowed_decisions"],
+            ["approve", "reject"],
+        )
 
 
 @unittest.skipUnless(

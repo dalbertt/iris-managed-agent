@@ -6,7 +6,7 @@ trazas. El objetivo posterior es una demo pública autogestionada.
 
 ## Estructura
 
-- `deep_agent.py`: creación del agente Deep Agents compartida.
+- `deep_agent.py`: creación del agente Deep Agents para API y Studio.
 - `agent_config.py`: modelo configurado para el agente.
 - `api.py`: API experimental local con FastAPI.
 - `studio_agent.py` y `langgraph.json`: conexión del agente con Studio.
@@ -14,6 +14,8 @@ trazas. El objetivo posterior es una demo pública autogestionada.
 - `instructions.md`: instrucciones que el agente carga en cada conversación.
 - `tools/knowledge.py`: indexación y búsqueda del conocimiento.
 - `tools/availability.py`: consulta de disponibilidad para una hora concreta.
+- `booking.py` y `tools/booking.py`: propuestas y reservas anónimas en Studio.
+- `middleware/booking_approval.py`: resumen de la propuesta para aprobación.
 - `tools/schedule.py`: consulta de solo lectura de horarios en PostgreSQL.
 - `tools/services.py`: consulta de servicios activos en PostgreSQL.
 - `business_time.py`: reloj UTC y validación de la zona horaria del negocio.
@@ -27,7 +29,8 @@ trazas. El objetivo posterior es una demo pública autogestionada.
 - `pyproject.toml` y `uv.lock`: dependencias del proyecto.
 
 El agente puede consultar servicios, horarios y disponibilidad ficticios en
-PostgreSQL, y políticas y FAQ mediante Chroma local. No está conectado a Iris
+PostgreSQL, y políticas y FAQ mediante Chroma local. En Studio también puede
+crear citas anónimas de demostración tras aprobación. No está conectado a Iris
 Platform ni consulta o modifica datos reales.
 
 ## Preparación inicial
@@ -173,7 +176,31 @@ explícito. `tzdata` provee datos IANA en entornos que no los incluyen.
 Las lecturas de una consulta usan una instantánea coherente de PostgreSQL.
 
 **Consultar no reserva:** el horario puede ocuparse después de la respuesta.
-La reserva y la confirmación siguen pendientes; la tool no escribe citas.
+La tool de disponibilidad no escribe citas.
+
+### Reserva anónima en Studio
+
+En Studio, `preparar_reserva` comprueba la franja y guarda una propuesta
+anónima, válida durante 15 minutos. La propuesta no ocupa la agenda. Para
+`agendar_cita`, Deep Agents interrumpe la ejecución y Studio muestra el
+servicio, inicio, fin, duración y zona procedentes de la propuesta preparada.
+Solo se permite aprobar o rechazar; para cambiar datos hay que preparar y
+aprobar otra propuesta. La aprobación es mediante los controles de Studio, no
+simplemente enviando «sí» como un nuevo mensaje.
+
+Al aprobar, se vuelven a validar horario, servicio y disponibilidad; si los
+datos aprobados cambiaron o la propuesta venció, no se crea la cita. La
+creación y el vínculo con la propuesta se confirman en una transacción. Un
+reintento de la misma propuesta devuelve la misma cita, y la restricción de
+PostgreSQL protege ante reservas simultáneas. Un interbloqueo de PostgreSQL
+se reintenta una vez; si vuelve a fallar, el error no se oculta.
+
+Las propuestas no aprobadas o vencidas permanecen en la base: todavía no hay
+limpieza automática. La protección no coordina cambios simultáneos de horarios,
+zona o servicios realizados por un administrador. No hay usuarios ni propiedad:
+todas las citas comparten la agenda de prueba. No se admiten datos personales,
+cancelación ni reprogramación. Esta función no está habilitada en la API y no
+es apropiada para uso público o datos reales.
 
 ### Modelo de citas
 
@@ -187,9 +214,9 @@ Una restricción de exclusión GiST impide que dos citas confirmadas se solapen,
 incluso si se insertan simultáneamente. Se usa `[inicio, fin)`, de modo que
 dos citas contiguas son válidas; las canceladas no ocupan agenda.
 Esta restricción no comprueba horarios, servicio activo ni confirmación del
-usuario. Todavía no existen operaciones de reserva, cancelación ni autorización
-por sesión. No es seguro habilitar escrituras públicas con
-solo este modelo.
+usuario. La reserva anónima está disponible solo en Studio; aún no hay
+cancelación ni autorización por sesión. No es seguro habilitar escrituras
+públicas con solo este modelo.
 
 `database.py` lee la contraseña del entorno y construye la conexión sin
 incluirla en el código. Por defecto utiliza la base y el usuario de Compose en
@@ -199,7 +226,7 @@ esta base local, después de aplicar la migración:
 
 ```powershell
 $env:IRIS_TEST_DATABASE = "1"
-uv run --env-file .env python -m unittest discover -s tests -p test_database.py -v
+uv run --env-file .env python -m unittest discover -s tests -v
 Remove-Item Env:IRIS_TEST_DATABASE
 ```
 
@@ -250,14 +277,16 @@ Esta es una solución para ejecución local. El almacenamiento, la ruta y el
 acceso a Chroma en un despliegue remoto requieren un diseño y pruebas. Los
 horarios se retiraron del Markdown y el índice se reconstruyó; PostgreSQL es
 ahora la fuente para responder sobre horas de apertura y disponibilidad.
-El agente todavía no puede reservar ni gestionar citas.
+En Studio se pueden crear citas anónimas de demostración tras aprobación;
+todavía no se pueden consultar, cancelar ni reprogramar.
 
 ## Experimento: API local y trazas
 
 La API y Studio usan la definición de `create_deep_agent` en `deep_agent.py`,
 con el mismo modelo, instrucciones y herramientas de conocimiento, catálogo y
-horarios. Son procesos separados y no comparten conversaciones. En la API cada
-solicitud es independiente: **todavía no hay historial ni sesiones**.
+horarios. Studio habilita además las herramientas de reserva y su interrupción;
+la API no. Son procesos separados y no comparten conversaciones. En la API
+cada solicitud es independiente: **todavía no hay historial ni sesiones**.
 
 Esta API es solo para pruebas en tu equipo: no tiene autenticación, límites de
 abuso ni protección de datos para visitantes. **No la expongas a Internet**.

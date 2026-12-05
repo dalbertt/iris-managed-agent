@@ -1,6 +1,7 @@
 import json
 import re
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
+from typing import TypedDict
 from zoneinfo import ZoneInfo
 
 from langchain.tools import tool
@@ -32,12 +33,19 @@ def _check_intervals(intervals: list[tuple[time, time]]) -> None:
         previous_end = closes_at
 
 
-@tool
-def consultar_disponibilidad(servicio_id: int, fecha: str, hora: str) -> str:
-    """Comprueba un inicio para un servicio: fecha YYYY-MM-DD y hora local HH:MM.
+class AvailabilityResult(TypedDict):
+    servicio_id: int
+    servicio: str
+    duracion_minutos: int
+    zona_horaria: str
+    inicio: str
+    fin: str
+    no_reserva: bool
+    disponible: bool
+    motivo: str
 
-    El resultado no reserva ni garantiza que el horario siga libre.
-    """
+
+def _parse_request(servicio_id: int, fecha: str, hora: str) -> tuple[date, time]:
     parsed_date = _parse_date(fecha)
     if parsed_date is None or servicio_id <= 0:
         raise ValueError("Se requiere una fecha y un identificador de servicio válido.")
@@ -47,68 +55,80 @@ def consultar_disponibilidad(servicio_id: int, fecha: str, hora: str) -> str:
         parsed_time = time.fromisoformat(hora)
     except ValueError as exc:
         raise ValueError("La hora debe ser válida y tener el formato HH:MM.") from exc
+    return parsed_date, parsed_time
 
+
+def _availability(
+    session: Session, servicio_id: int, parsed_date: date, parsed_time: time, now: datetime
+) -> AvailabilityResult:
+    settings = session.get(BusinessSettings, 1)
+    if settings is None:
+        raise RuntimeError("No hay configuración horaria del negocio en PostgreSQL.")
+    zone = business_timezone(settings.timezone_name)
+
+    service = session.get(Service, servicio_id)
+    if service is None or not service.active:
+        raise ValueError("El servicio solicitado no existe o no está activo.")
+
+    weekly_hours = _get_weekly_hours(session)
+    exceptions = _get_exceptions(session)
+    for intervals in (*weekly_hours.values(), *exceptions.values()):
+        _check_intervals(intervals)
+
+    local_now = now.astimezone(zone)
+    start = _local_to_utc(datetime.combine(parsed_date, parsed_time), zone)
+    end = start + timedelta(minutes=service.duration_minutes)
+    if start <= now:
+        reason = "inicio_no_futuro"
+    elif parsed_date > local_now.date() + timedelta(days=30):
+        reason = "fuera_del_horizonte"
+    else:
+        intervals = exceptions.get(parsed_date, weekly_hours[parsed_date.isoweekday()])
+        fits = False
+        for opens_at, closes_at in intervals:
+            opens = _local_to_utc(datetime.combine(parsed_date, opens_at), zone)
+            closes = _local_to_utc(datetime.combine(parsed_date, closes_at), zone)
+            if opens <= start and end <= closes:
+                fits = True
+                break
+        if not fits:
+            reason = "fuera_del_horario"
+        else:
+            occupied = session.scalar(
+                select(
+                    exists().where(
+                        Appointment.status == "confirmed",
+                        Appointment.starts_at < end,
+                        Appointment.ends_at > start,
+                    )
+                )
+            )
+            reason = "ocupado" if occupied else "disponible"
+
+    return {
+        "servicio_id": service.id,
+        "servicio": service.name,
+        "duracion_minutos": service.duration_minutes,
+        "zona_horaria": settings.timezone_name,
+        "inicio": start.astimezone(zone).isoformat(),
+        "fin": end.astimezone(zone).isoformat(),
+        "no_reserva": True,
+        "disponible": reason == "disponible",
+        "motivo": reason,
+    }
+
+
+@tool
+def consultar_disponibilidad(servicio_id: int, fecha: str, hora: str) -> str:
+    """Comprueba un inicio para un servicio: fecha YYYY-MM-DD y hora local HH:MM.
+
+    El resultado no reserva ni garantiza que el horario siga libre.
+    """
+    parsed_date, parsed_time = _parse_request(servicio_id, fecha, hora)
     engine = create_database_engine()
     try:
         with Session(engine.execution_options(isolation_level="REPEATABLE READ")) as session:
-            settings = session.get(BusinessSettings, 1)
-            if settings is None:
-                raise RuntimeError("No hay configuración horaria del negocio en PostgreSQL.")
-            zone = business_timezone(settings.timezone_name)
-
-            service = session.get(Service, servicio_id)
-            if service is None or not service.active:
-                raise ValueError("El servicio solicitado no existe o no está activo.")
-
-            weekly_hours = _get_weekly_hours(session)
-            exceptions = _get_exceptions(session)
-            for intervals in (*weekly_hours.values(), *exceptions.values()):
-                _check_intervals(intervals)
-
-            now = _utc_now()
-            local_now = now.astimezone(zone)
-            start = _local_to_utc(datetime.combine(parsed_date, parsed_time), zone)
-            end = start + timedelta(minutes=service.duration_minutes)
-            local_end = end.astimezone(zone)
-            result = {
-                "servicio_id": service.id,
-                "servicio": service.name,
-                "duracion_minutos": service.duration_minutes,
-                "zona_horaria": settings.timezone_name,
-                "inicio": start.astimezone(zone).isoformat(),
-                "fin": local_end.isoformat(),
-                "no_reserva": True,
-            }
-
-            if start <= now:
-                reason = "inicio_no_futuro"
-            elif parsed_date > local_now.date() + timedelta(days=30):
-                reason = "fuera_del_horizonte"
-            else:
-                intervals = exceptions.get(parsed_date, weekly_hours[parsed_date.isoweekday()])
-                fits = False
-                for opens_at, closes_at in intervals:
-                    opens = _local_to_utc(datetime.combine(parsed_date, opens_at), zone)
-                    closes = _local_to_utc(datetime.combine(parsed_date, closes_at), zone)
-                    if opens <= start and end <= closes:
-                        fits = True
-                        break
-                if not fits:
-                    reason = "fuera_del_horario"
-                else:
-                    occupied = session.scalar(
-                        select(
-                            exists().where(
-                                Appointment.status == "confirmed",
-                                Appointment.starts_at < end,
-                                Appointment.ends_at > start,
-                            )
-                        )
-                    )
-                    reason = "ocupado" if occupied else "disponible"
-
-            result["disponible"] = reason == "disponible"
-            result["motivo"] = reason
+            result = _availability(session, servicio_id, parsed_date, parsed_time, _utc_now())
             return json.dumps(result, ensure_ascii=False)
     finally:
         engine.dispose()
