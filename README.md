@@ -1,6 +1,6 @@
 # Iris Managed Agent
 
-**Prueba de concepto. Versión experimental de [Iris](https://github.com/dalbertt/iris_platform) construido sobre LangChain Managed Deep Agents. No se mantiene mas; ver `iris_platform` para el proyecto principal.**
+**Prueba de concepto. Versión experimental de [Iris](https://github.com/dalbertt/iris_platform) construido sobre LangChain Managed Deep Agents. No se mantiene más; ver `iris_platform` para el proyecto principal.**
 
 Base inicial de un asistente para negocios de servicios con Deep Agents y
 FastAPI. Studio se utiliza para desarrollo local y LangSmith para observar
